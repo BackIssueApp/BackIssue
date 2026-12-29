@@ -130,6 +130,8 @@
   "srvMetadataServiceRegistrationFailedHttp": "registratie bij de metadatadienst mislukt (HTTP {detail}",
   "srvMetadataServiceRegistrationReturnedNo": "registratie bij de metadatadienst gaf geen sleutel terug",
   "srvMonitorMustBeOneOf": "monitor moet een van deze zijn: {detail}",
+  "srvEpubConvertOff": "EPUB-download niet geïmporteerd: downloads omzetten naar CBZ staat uit in Instellingen",
+  "srvEpubNotConverted": "EPUB kon niet naar CBZ worden omgezet: {detail}",
   "srvNoComicArchiveOrPage": "geen striparchief of paginabeelden gevonden in {detail}",
   "srvArchiveCouldNotBeRead": "het archief kon niet worden gelezen",
   "srvNoComicDataToFinalize": "geen stripgegevens om af te ronden",

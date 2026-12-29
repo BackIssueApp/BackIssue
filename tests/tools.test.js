@@ -333,3 +333,23 @@ test('redownloadCorrupt: queues each corrupt file linked to an issue once, count
   assert.equal(db.prepare('SELECT url FROM issues WHERE id=?').get(queued[0]).url, 'cvissue:201');
   assert.ok(getLibraryFile(db, '/inv1.cbz'), 'the corrupt file stays until a good copy replaces it');
 });
+
+test('renameAllFiles: a manga file takes the volume pattern, a comic beside it the comic one', async () => {
+  const { renameAllFiles } = await import('../src/tools.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'renm-'));
+  const db = openDb(':memory:');
+  for (const [cv, name, type] of [[901, 'Oshi No Ko', 'manga'], [902, 'Saga', 'comic']]) {
+    const sid = upsertSeries(db, { title: name, url: `cv:${cv}` });
+    setSeriesCv(db, sid, cv, { locked: 0 });
+    db.prepare('UPDATE series SET type=? WHERE id=?').run(type, sid);
+    upsertCvSeries(db, { id: cv, name, publisher: 'P', start_year: '2020', count_of_issues: 1 });
+    upsertCvIssue(db, { id: cv * 10, cv_series_id: cv, number: '1', name: null });
+    const p = path.join(dir, `${type}-scene.cbz`);
+    await realCbz(p);
+    upsertLibraryFile(db, { path: p, dir, name: path.basename(p), size: 1, mtime: 1, valid: 1, series_id: sid });
+    linkFileCvIssue(db, p, cv * 10);
+  }
+  assert.equal((await renameAllFiles(db)).renamed, 2);
+  assert.deepEqual((await fs.readdir(dir)).sort(), ['Oshi No Ko Vol. 01.cbz', 'Saga V2020 #001.cbz']);
+  await fs.rm(dir, { recursive: true, force: true });
+});

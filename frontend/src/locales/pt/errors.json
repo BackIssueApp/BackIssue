@@ -130,6 +130,8 @@
   "srvMetadataServiceRegistrationFailedHttp": "o registo no serviço de metadados falhou (HTTP {detail}",
   "srvMetadataServiceRegistrationReturnedNo": "o registo no serviço de metadados não devolveu nenhuma chave",
   "srvMonitorMustBeOneOf": "monitor tem de ser um de {detail}",
+  "srvEpubConvertOff": "transferência EPUB não importada: a conversão de transferências para CBZ está desativada nas Definições",
+  "srvEpubNotConverted": "não foi possível converter o EPUB para CBZ: {detail}",
   "srvNoComicArchiveOrPage": "nenhum arquivo de banda desenhada nem imagens de páginas encontrados em {detail}",
   "srvArchiveCouldNotBeRead": "não foi possível ler o arquivo comprimido",
   "srvNoComicDataToFinalize": "sem dados de banda desenhada para finalizar",

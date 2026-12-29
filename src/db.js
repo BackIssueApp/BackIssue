@@ -1117,7 +1117,7 @@ export function listWantedIssues(db, { limit = 200, offset = 0, scope = 'wanted'
   const total = withTotal ? wantedTotal(db, `${cte}SELECT COUNT(*) n ${from}`, totalArgs) : null;
   const items = db.prepare(`${cte}SELECT s.id series_id, COALESCE(cv.name, s.title) series_title, s.monitor, s.monitor_from,
       EXISTS(SELECT 1 FROM user_follows uf WHERE uf.series_id = s.id AND uf.user_id = @uid) followed,
-      cv.image_url series_cover,
+      cv.image_url series_cover, cv.start_year series_year, s.type series_type,
       ci.comicvine_id cv_issue_id, ci.issue_number, ci.name issue_name, ci.cover_date, ci.store_date,
       (SELECT i.status FROM issues i WHERE i.url = 'cvissue:' || ci.comicvine_id) queue_status,
       ${gaps ? '(w.cv_issue_id IS NOT NULL)' : '1'} wanted, w.why, w.reason
@@ -2269,6 +2269,19 @@ export function resetCvSeriesUser(db, comicvineId) {
 }
 export function resetCvIssueUser(db, cvIssueId) {
   return db.prepare('UPDATE cv_issues SET user_fields=NULL WHERE comicvine_id=?').run(cvIssueId).changes;
+}
+
+/** A queue row with its catalog issue's dates. The row itself holds none, so
+ *  without this a file pattern's {date} came out empty and a search could not
+ *  tell which volume a release was from. A "cvissue:<id>" row names its issue;
+ *  any other row is matched by number within the series' volume. */
+export function withIssueDates(db, issue, cvSeriesId = null) {
+  if (!issue || issue.cover_date || issue.store_date) return issue;
+  const id = Number((/^cvissue:(\d+)$/.exec(String(issue.url || '')) || [])[1]) || null;
+  const ci = (id && getCvIssue(db, id))
+    || (cvSeriesId && issue.issue_number != null
+      && db.prepare('SELECT * FROM cv_issues WHERE cv_series_id=? AND issue_number=?').get(cvSeriesId, String(issue.issue_number)));
+  return ci ? { ...issue, cover_date: ci.cover_date, store_date: ci.store_date } : issue;
 }
 
 export function getCvIssue(db, comicvineId) {

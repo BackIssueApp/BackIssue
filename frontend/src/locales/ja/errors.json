@@ -130,6 +130,8 @@
   "srvMetadataServiceRegistrationFailedHttp": "メタデータサービスへの登録に失敗しました (HTTP {detail}",
   "srvMetadataServiceRegistrationReturnedNo": "メタデータサービスへの登録でキーが返されませんでした",
   "srvMonitorMustBeOneOf": "monitor は次のいずれかである必要があります: {detail}",
+  "srvEpubConvertOff": "EPUB のダウンロードは取り込まれませんでした：設定で CBZ への変換がオフになっています",
+  "srvEpubNotConverted": "EPUB を CBZ に変換できませんでした：{detail}",
   "srvNoComicArchiveOrPage": "{detail} にコミックのアーカイブもページ画像も見つかりません",
   "srvArchiveCouldNotBeRead": "アーカイブを読み取れませんでした",
   "srvNoComicDataToFinalize": "仕上げるコミックのデータがありません",

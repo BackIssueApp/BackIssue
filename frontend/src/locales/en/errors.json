@@ -130,6 +130,8 @@
   "srvMetadataServiceRegistrationFailedHttp": "metadata service registration failed (HTTP {detail}",
   "srvMetadataServiceRegistrationReturnedNo": "metadata service registration returned no key",
   "srvMonitorMustBeOneOf": "monitor must be one of {detail}",
+  "srvEpubConvertOff": "EPUB download not imported: converting downloads to CBZ is turned off in Settings",
+  "srvEpubNotConverted": "EPUB could not be converted to CBZ: {detail}",
   "srvNoComicArchiveOrPage": "no comic archive or page images found in {detail}",
   "srvArchiveCouldNotBeRead": "the archive could not be read",
   "srvNoComicDataToFinalize": "no comic data to finalize",

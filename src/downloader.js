@@ -6,7 +6,7 @@ import { PDFDocument } from 'pdf-lib';
 import { pdfToCbz, epubToCbz, isEpub } from './cbzconvert.js';
 import config from './config.js';
 import fsp from 'node:fs/promises';
-import { claimNextQueued, setIssueStatus, getSeriesById, getCvSeries, listIssues, recordGrab, recordImport, seriesSearchNames } from './db.js';
+import { claimNextQueued, setIssueStatus, getSeriesById, getCvSeries, listIssues, recordGrab, recordImport, seriesSearchNames, withIssueDates } from './db.js';
 import { detectEdition } from './editions.js';
 import { fileStemFromPattern } from './naming.js';
 import { resolveSeriesDir } from './paths.js';
@@ -235,9 +235,10 @@ export async function reconcileDownloading(db) {
   for (const status of ['downloading', 'tagging']) {
     for (const issue of listIssues(db, { status })) {
       const f = issueFiling(db, issue);
+      const dated = withIssueDates(db, issue, f.series?.cv_id);
       let existing = null;
       for (const fmt of ['cbz', 'cbr', 'pdf']) {
-        const p = targetPath(f.seriesTitle, issue, fmt, f.seriesYear, f.seriesPath, f.seriesType);
+        const p = targetPath(f.seriesTitle, dated, fmt, f.seriesYear, f.seriesPath, f.seriesType);
         if (existsSync(p) && (await readArchiveInfo(p)).ok) { existing = p; break; }
       }
       if (existing) setIssueStatus(db, issue.id, 'done', { filePath: existing });
@@ -298,7 +299,7 @@ async function takeCleanName(db, result) {
 // owned, and emit tag-log/done progress. Used by both the immediate download path
 // and the deferred (usenet) monitor.
 export async function finishImport(db, { issue, ic, fetched, source, onProgress = () => {} }) {
-  const result = await finalizeComic({ ...fetched, issue, seriesTitle: ic.seriesTitle, seriesYear: ic.seriesYear, seriesPath: ic.seriesPath, seriesType: ic.seriesType, comicInfoXml: ic.comicInfoXml, tagPlacement: ic.tagPlacement });
+  const result = await finalizeComic({ ...fetched, issue: withIssueDates(db, issue, ic.series?.cv_id), seriesTitle: ic.seriesTitle, seriesYear: ic.seriesYear, seriesPath: ic.seriesPath, seriesType: ic.seriesType, comicInfoXml: ic.comicInfoXml, tagPlacement: ic.tagPlacement });
   // A cvissue:<id> row IS a specific ComicVine issue — pass that identity through
   // so the index links this file authoritatively (a release's embedded ComicInfo
   // can carry a wrong number, which would mislead the number-based relink).
@@ -382,7 +383,7 @@ export async function runQueue({ db, onProgress = () => {}, concurrency = config
 
   const runIssue = async (issue) => {
     const ic = await buildIssueContext(db, issue, cvClient);
-    const ctx = { db, config, issue, ...ic };
+    const ctx = { db, config, issue: withIssueDates(db, issue, ic.series?.cv_id), ...ic };
     // A manual pick (from the multi-source search) pins a specific candidate
     // from a specific source to this issue: try ONLY that source with that
     // candidate — the user chose it, so don't silently fall through to others.

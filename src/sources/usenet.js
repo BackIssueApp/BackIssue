@@ -9,8 +9,10 @@ import { loadReleaseBlacklist, normReleaseTitle } from '../db.js';
 import { normalizeNumber } from '../matcher.js';
 import { cbrBufferToCbz, sniffFormat } from '../archive.js';
 import { isBookContext, findBookRelease } from './books.js';
+import { epubToCbz } from '../cbzconvert.js';
+import config from '../config.js';
 
-export const COMIC_EXT = new Set(['.cbz', '.cbr', '.pdf', '.zip', '.rar']);
+export const COMIC_EXT = new Set(['.cbz', '.cbr', '.pdf', '.zip', '.rar', '.epub']);
 const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp)$/i;
 
 // Normalize a series name for exact comparison: lowercase, & → and, drop a
@@ -25,21 +27,33 @@ export function normalizeSeries(s) {
 }
 
 // Parse a scene release name into { series, number, year }. Comic releases look
-// like "<Series> <NNN> (<Year>) (tags…)". The year is the first (YYYY); the issue
+// like "<Series> <NNN> (<Year>) (tags…)". The year is the first (YYYY), or a bare
+// year right after the number ("Batman.021.2025.digital"); the issue
 // number is the last bare number in the text before the year (tags and "(of N)"
 // part-counts stripped first); the series is everything before that number.
 export function parseReleaseName(title) {
   const t = String(title || '').trim();
   const yearMatch = t.match(/\((\d{4})\)/);
-  const year = yearMatch ? yearMatch[1] : null;
+  let year = yearMatch ? yearMatch[1] : null;
   const head = yearMatch ? t.slice(0, yearMatch.index) : t;
   // Drop parenthetical/bracket tags (incl. "(of 6)") and separators, but keep a
   // dot that sits BETWEEN digits so decimal issue numbers survive ("000.5" is the
   // ½ promo, "1.1" a point-one — not "5" or "1").
-  const cleaned = head
+  let cleaned = head
     .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
     .replace(/_+/g, ' ')
     .replace(/(?<!\d)\.|\.(?!\d)/g, ' ');
+  // Posts that lost their brackets ("Batman.and.Robin.021.2025.digital.…",
+  // "Batman_and_Robin_021__2025___digital_…") carry the year bare, straight
+  // after the number. Lift it out, and drop what follows: read as part of the
+  // number it made issue "21.2025", or issue 2025.
+  if (!year) {
+    const bare = cleaned.match(/(\s-?\d{1,4}(?:\.\d{1,2})?)[\s.]+((?:19|20)\d{2})(?=\s|$)/);
+    if (bare) {
+      year = bare[2];
+      cleaned = cleaned.slice(0, bare.index) + bare[1];
+    }
+  }
   // Capture an optional leading minus for the "-1" (Flashback) issues, but ONLY
   // when it's a standalone token — a "-" glued to a word char is a hyphenated
   // series name (X-23, Spider-Man), not a negative issue number.
@@ -84,10 +98,27 @@ export function parseReleaseName(title) {
 
 // Score a release against the wanted issue, or return null if it's the wrong
 // comic. The series must match EXACTLY (this is what stops a "Spider-Man" search
-// grabbing "Amazing Spider-Man …"), and the issue number must match. Year only
-// affects ranking: a matching volume year is preferred, a mismatch is penalized
-// but not rejected (long-running volumes tag issues with their cover year, not the
-// volume's start year).
+// grabbing "Amazing Spider-Man …"), and the issue number must match. The year
+// tells volumes of the same name apart; see yearScore.
+const yearOf = (v) => { const m = String(v ?? '').match(/\d{4}/); return m ? Number(m[0]) : null; };
+
+// What a release's year says about the wanted issue: points to add, or null
+// when it belongs to another volume of the same name. A release is tagged with
+// the issue's own year or, less often, the volume's start year.
+//  - No year on the release: it can't tell, so it neither gains nor loses.
+//  - The issue's date is known (target.issueYear): any other year is another
+//    volume. One year either side is allowed, as cover and on-sale dates differ.
+//  - Only the start year is known: a later year may simply be a long run, so it
+//    ranks lower; a year before the volume began can't be this volume.
+export function yearScore(releaseYear, target) {
+  const rel = yearOf(releaseYear), start = yearOf(target?.year), issue = yearOf(target?.issueYear);
+  if (!rel || (!start && !issue)) return 0;
+  if (rel === issue || rel === start) return 20;
+  if (issue && Math.abs(rel - issue) <= 1) return 10;
+  if (issue) return null;
+  return rel < start - 1 ? null : -10;
+}
+
 export function scoreRelease(title, target) {
   const p = parseReleaseName(title);
   // The release's series must exactly match the wanted series OR any of its
@@ -114,10 +145,8 @@ export function scoreRelease(title, target) {
       if (!(target.collected && wantNum === '1')) return null;
     } else if (normalizeNumber(p.number) !== wantNum) return null;
   }
-  let score = 100;
-  const wantYear = String(target.year ?? '').match(/\d{4}/);
-  if (wantYear && p.year) score += (p.year === wantYear[0] ? 20 : -10);
-  return score;
+  const byYear = yearScore(p.year, target);
+  return byYear == null ? null : 100 + byYear;
 }
 
 // Boolean form: does this release match the wanted series + issue number?
@@ -154,6 +183,14 @@ export function suspiciouslySmall(size) {
  *  (plus "v02"-style for later volumes) — collections are never posted as
  *  "Series TPB 001". Manga adds the chapter form. */
 export function autoQueries(name, ctx) {
+  // Indexers match "/" and ":" literally, and release names never carry them:
+  // "Batman/Superman: World's Finest 001" finds nothing. Ask for the name as it
+  // is, then with those as spaces.
+  const spaced = String(name || '').replace(/[/:]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return [...new Set([name, spaced].flatMap((n) => queriesForName(n, ctx)))];
+}
+
+function queriesForName(name, ctx) {
   if (isCollectedSeries({ kind: ctx.cv?.metron_series_type, title: ctx.seriesTitle, names: ctx.seriesNames })) {
     return collectedQueries(name, ctx.issue, normalizeNumber);
   }
@@ -166,9 +203,14 @@ export function autoQueries(name, ctx) {
 /** The scoring target for an automatic search — flags collections so the
  *  matcher accepts release names without an issue number. */
 export function autoTarget(ctx, names) {
+  const collected = isCollectedSeries({ kind: ctx.cv?.metron_series_type, title: ctx.seriesTitle, names });
+  // A trade or a manga volume is reprinted and translated years after the date
+  // the catalog holds, so only a comic issue's own date can rule a release out.
+  const dated = !collected && ctx.series?.type !== 'manga';
   return {
     series: ctx.seriesTitle, names, number: ctx.issue?.issue_number, year: ctx.seriesYear,
-    collected: isCollectedSeries({ kind: ctx.cv?.metron_series_type, title: ctx.seriesTitle, names }),
+    issueYear: dated ? (ctx.issue?.cover_date || ctx.issue?.store_date || null) : null,
+    collected,
   };
 }
 
@@ -237,7 +279,8 @@ async function importCompleted(srcPath, name) {
   // Every plausible comic, best-first: real comic extensions before generic
   // archive ones (a leftover .rar part must never shadow the extracted comic),
   // then larger files first within a tier (the comic dwarfs samples/leftovers).
-  const TIER = { '.cbz': 0, '.cbr': 0, '.pdf': 0, '.zip': 1, '.rar': 1 };
+  // An EPUB comes last: it only imports by being converted.
+  const TIER = { '.cbz': 0, '.cbr': 0, '.pdf': 0, '.zip': 1, '.rar': 1, '.epub': 2 };
   const candidates = files.filter((f) => COMIC_EXT.has(path.extname(f).toLowerCase()));
   const size = new Map();
   for (const c of candidates) size.set(c, (await fs.stat(c).catch(() => null))?.size ?? 0);
@@ -252,6 +295,14 @@ async function importCompleted(srcPath, name) {
   for (const [ci, comic] of candidates.entries()) {
     try {
       const ext = path.extname(comic).toLowerCase();
+      // A comics library has no use for an EPUB as such, and under a .cbz name
+      // it would be a lie, so it imports as a CBZ of its pages or not at all.
+      if (ext === '.epub') {
+        if (!config.convertToCbz) throw new Error('EPUB download not imported: converting downloads to CBZ is turned off in Settings');
+        const c = await epubToCbz(await fs.readFile(comic));
+        if (!c.buffer) throw new Error(`EPUB could not be converted to CBZ: ${c.reason}`);
+        return { buffer: c.buffer, srcPath: comic, format: 'cbz' }; // srcPath: the original name, for "Rename downloads" off
+      }
       const fmt = (await sniffFormat(comic))
         ?? (ext === '.pdf' ? 'pdf' : (ext === '.cbz' || ext === '.zip') ? 'cbz' : 'cbr');
       if (fmt === 'pdf') return { srcPath: comic, format: 'pdf' };

@@ -6,7 +6,7 @@
 // searches remain the reliable floor.
 import { listWantedIssues, seriesSearchNames } from './db.js';
 import { normalizeNumber } from './matcher.js';
-import { parseReleaseName, normalizeSeries, scoreRelease, suspiciouslySmall } from './sources/usenet.js';
+import { parseReleaseName, normalizeSeries, scoreRelease, suspiciouslySmall, autoTarget } from './sources/usenet.js';
 
 // ---- seen-item dedupe (rss_seen table) --------------------------------------
 // Each feed item is considered exactly once, keyed by its guid. Entries expire
@@ -78,8 +78,10 @@ export function matchFeedItems(items, index) {
     for (const entry of entries) {
       const wanted = entry.numbers.get(p.number);
       if (!wanted || claimed.has(wanted.cv_issue_id)) continue;
-      // Final strict validation with the canonical matcher (aliases + number).
-      if (scoreRelease(item.title, { series: entry.names[0], names: entry.names, number: wanted.issue_number }) == null) continue;
+      // Final strict validation with the canonical matcher (aliases, number,
+      // and the year, so another volume of the same name is not grabbed).
+      const target = autoTarget({ seriesTitle: entry.names[0], seriesYear: wanted.series_year, series: { type: wanted.series_type }, issue: wanted }, entry.names);
+      if (scoreRelease(item.title, target) == null) continue;
       claimed.add(wanted.cv_issue_id);
       matches.push({ item, wanted });
       break;

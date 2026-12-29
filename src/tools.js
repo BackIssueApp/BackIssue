@@ -277,8 +277,10 @@ export async function scanEntireLibrary(db, roots, onProgress = () => {}) {
 // CV-linked files, renamed in place (same folder); a name collision skips.
 export async function renameAllFiles(db, onProgress = () => {}) {
   const rows = db.prepare(`SELECT lf.path, ci.issue_number, ci.name issue_name, ci.cover_date,
-      cv.name series_name, cv.publisher, cv.start_year
+      cv.name series_name, cv.publisher, cv.start_year,
+      COALESCE(s.type, (SELECT type FROM series WHERE cv_id = cv.comicvine_id LIMIT 1)) series_type
     FROM library_files lf
+    LEFT JOIN series s ON s.id = lf.series_id
     JOIN cv_issues ci ON ci.comicvine_id = lf.cv_issue_id
     JOIN cv_series cv ON cv.comicvine_id = ci.cv_series_id
     WHERE lf.valid = 1 AND lf.cv_issue_id IS NOT NULL`).all();
@@ -286,7 +288,7 @@ export async function renameAllFiles(db, onProgress = () => {}) {
   for (const r of rows) {
     const ext = path.extname(r.path).toLowerCase();
     const stem = fileStemFromPattern(
-      { title: r.series_name, publisher: r.publisher, year: r.start_year },
+      { title: r.series_name, publisher: r.publisher, year: r.start_year, type: r.series_type || 'comic' },
       { issue_number: r.issue_number, title: r.issue_name, cover_date: r.cover_date },
       config.filePattern,
     );

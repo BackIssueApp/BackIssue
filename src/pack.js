@@ -20,7 +20,10 @@ import {
 
 // Every comic file in the pack — the shared recursive walker, filtered.
 async function walkComics(dir) {
-  return (await walkFiles(dir)).filter((f) => COMIC_EXT.has(path.extname(f).toLowerCase()));
+  const files = (await walkFiles(dir)).filter((f) => COMIC_EXT.has(path.extname(f).toLowerCase()));
+  // EPUBs last, so a CBZ of the same issue in the pack is the one imported.
+  const epub = (f) => /\.epub$/i.test(f);
+  return [...files.filter((f) => !epub(f)), ...files.filter(epub)];
 }
 
 // A series is in the collection if followed OR backed by a valid file. Build a
@@ -85,7 +88,7 @@ export async function processPack(db, { dir, cvClient, scope, dryRun = false, re
   const note = (outcome, file, reason) => { details.push({ file: path.basename(file), outcome, reason }); };
 
   for (const file of files) {
-    const stem = path.basename(file).replace(/\.(cbz|cbr|pdf|zip|rar)$/i, '');
+    const stem = path.basename(file).replace(/\.(cbz|cbr|pdf|zip|rar|epub)$/i, '');
     const parsed = parseReleaseName(stem);
     try {
       // 1. Resolve the collection series. With scope.addNew, a series not already

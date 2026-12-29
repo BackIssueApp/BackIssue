@@ -10,6 +10,27 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 
 ### Fixed
 
+- **Automatic search took the right number from the wrong volume.** Searching Wolverine (2003) could
+  bring back issues of a later or earlier Wolverine. A release's year is now checked against the
+  issue's own date, so one from another volume of the same name is refused, and a release tagged with
+  the issue's year ranks first. When the date is not known, a release from before the volume began is
+  refused. The indexer feed watch, which did not look at the year at all, follows the same rule.
+  Manual search still lists every result. (#25, #28)
+- **Release names with a bare year were misread.** `Batman.and.Robin.021.2025.digital` was taken for
+  issue 21.2025, or issue 2025, and never matched. A year straight after the number is now read as
+  the year. (#28)
+- **Series with "/" or ":" in the name found nothing.** Indexers match those literally and release
+  names leave them out, so "Batman/Superman: World's Finest" is now also searched as
+  "Batman Superman World's Finest". (#28)
+- **`{date}` was empty in the names of downloaded files.** A pattern such as
+  `{series} {issue} ({date:y})` gave `Batman 001.cbz`. Downloads now carry the issue's cover date;
+  files already downloaded are corrected by Rename files. (#24)
+- **"Rename all files" gave manga the comic name.** It now uses the volume pattern
+  (`Oshi No Ko Vol. 01.cbz`), as downloads and Rename files do. (#26)
+- **EPUB downloads never reached the CBZ conversion.** Torrent, usenet and pack downloads skipped
+  `.epub` files, so "Convert PDF and EPUB downloads to CBZ" could not act on them. They are now
+  converted; with the option off, or for an EPUB that is not one image per page, the download fails
+  with that reason. (#27)
 - **A series added to a library lost it after a restart.** A series added with monitoring off and
   no files yet counted as a catalog row at start-up ("Removed 1 non-collection catalog rows"), so
   its library was cleared and the next download filed under the default library. The start-up

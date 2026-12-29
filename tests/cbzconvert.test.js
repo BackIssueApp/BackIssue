@@ -102,3 +102,29 @@ test('an EPUB with a text page is refused; a plain CBZ is not an EPUB', async ()
   const cbz = new JSZip(); cbz.file('001.jpg', JPG);
   assert.equal(await isEpub(await cbz.generateAsync({ type: 'nodebuffer' })), false);
 });
+
+test('a completed download that is only an EPUB imports as a CBZ when the option is on (#27)', async () => {
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { importCompleted } = await import('../src/sources/usenet.js');
+  const { default: config } = await import('../src/config.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'epubdl-'));
+  const was = config.convertToCbz;
+  try {
+    await fs.writeFile(path.join(dir, 'Manga v01.epub'), await epubOf());
+    config.convertToCbz = false;
+    await assert.rejects(() => importCompleted(dir, 'Manga v01'), /converting downloads to CBZ is turned off/);
+    config.convertToCbz = true;
+    const r = await importCompleted(dir, 'Manga v01');
+    assert.equal(r.format, 'cbz');
+    assert.deepEqual(await names(r.buffer), ['001.jpg', '002.png']);
+    // One that isn't a page per image is refused, never filed under a .cbz name.
+    await fs.writeFile(path.join(dir, 'Manga v01.epub'), await epubOf({ extra: { 'OEBPS/text/p2.xhtml': '<html><body><p>Text</p></body></html>' } }));
+    await assert.rejects(() => importCompleted(dir, 'Manga v01'), /could not be converted to CBZ: .*p2\.xhtml has 0 images/);
+    // A CBZ in the same release wins.
+    const z = new JSZip(); z.file('001.jpg', JPG);
+    await fs.writeFile(path.join(dir, 'Manga v01.cbz'), await z.generateAsync({ type: 'nodebuffer' }));
+    assert.equal(path.basename((await importCompleted(dir, 'Manga v01')).srcPath), 'Manga v01.cbz');
+  } finally { config.convertToCbz = was; await fs.rm(dir, { recursive: true, force: true }); }
+});

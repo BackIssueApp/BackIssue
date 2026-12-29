@@ -39,7 +39,7 @@ import { startWatchdog } from './watchdog.js';
 import { runCvMatch as runCvMatchLib, relinkMatchedSeries, cacheAndLink, addSeriesFromCv, refreshCvVolume, refreshAllIssueDetails, rankCandidates, rematchMismatched, mergeDuplicateSeries } from './cvmatch.js';
 import { getSeriesById, seriesCollectionDetail, untrackSeries, getCvIssue, upsertSeries, setSeriesPath,
   ensureCvIssueRow, recordGrab, getGrab, setGrabStatus, setIssueStatus, setSeriesAliases, setSeriesType, listLibraries, libraryFolders, createLibrary, assignSeriesLibrary, seriesSearchNames,
-  clearImportCandidates, upsertImportCandidate, listImportCandidates, getImportCandidate, setImportCandidateMatch, setImportCandidateStatus, readyImportCandidates, listWantedIssues, queueIssues, getCvSeries, fulfilPicks } from './db.js';
+  clearImportCandidates, upsertImportCandidate, listImportCandidates, getImportCandidate, setImportCandidateMatch, setImportCandidateStatus, readyImportCandidates, listWantedIssues, withIssueDates, queueIssues, getCvSeries, fulfilPicks } from './db.js';
 import { searchNewznab } from './newznab.js';
 import { makeNzbClient } from './nzbclients.js';
 import { searchTorznab } from './torznab.js';
@@ -978,7 +978,7 @@ async function searchSources({ query, seriesId, cvIssueId, number } = {}) {
     seriesTitle: series?.title || null,
     seriesNames: names,
     seriesYear: series?.year || null,
-    issue: { issue_number: number },
+    issue: withIssueDates(db, { issue_number: number, url: cvIssueId ? `cvissue:${cvIssueId}` : '' }, series?.cv_id),
     cvIssueId,
   };
   // Only sources that serve this library type: asking a manga site for a

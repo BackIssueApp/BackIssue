@@ -130,6 +130,8 @@
   "srvMetadataServiceRegistrationFailedHttp": "registrazione al servizio metadati non riuscita (HTTP {detail}",
   "srvMetadataServiceRegistrationReturnedNo": "la registrazione al servizio metadati non ha restituito alcuna chiave",
   "srvMonitorMustBeOneOf": "monitor deve essere uno tra {detail}",
+  "srvEpubConvertOff": "download EPUB non importato: la conversione dei download in CBZ è disattivata nelle Impostazioni",
+  "srvEpubNotConverted": "impossibile convertire l’EPUB in CBZ: {detail}",
   "srvNoComicArchiveOrPage": "nessun archivio di fumetti né immagini di pagina trovati in {detail}",
   "srvArchiveCouldNotBeRead": "impossibile leggere l’archivio",
   "srvNoComicDataToFinalize": "nessun dato del fumetto da finalizzare",

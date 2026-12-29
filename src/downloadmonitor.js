@@ -274,7 +274,7 @@ export function createDownloadMonitor({ db, onProgress = () => {}, now = () => D
             // Likewise a release we can't read at all (nothing usable in the
             // completed folder) — otherwise the wanted search re-grabs the
             // same NZB forever (one release was fetched 39 times).
-            const unreadable = /can't read completed download|no comic archive or page images/i.test(String(e?.message || e || ''));
+            const unreadable = /can't read completed download|no comic archive or page images|EPUB download not imported|EPUB could not be converted/i.test(String(e?.message || e || ''));
             if (source === 'usenet' && (isCorruptContentError(e) || unreadable)) {
               try {
                 blacklistRelease(db, { source, guid: grab.release_guid, title: grab.title, issueId: grab.issue_id, reason: String(e?.message || e).slice(0, 200) });

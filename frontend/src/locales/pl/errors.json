@@ -130,6 +130,8 @@
   "srvMetadataServiceRegistrationFailedHttp": "rejestracja w usłudze metadanych nie powiodła się (HTTP {detail}",
   "srvMetadataServiceRegistrationReturnedNo": "rejestracja w usłudze metadanych nie zwróciła klucza",
   "srvMonitorMustBeOneOf": "monitor musi być jednym z: {detail}",
+  "srvEpubConvertOff": "nie zaimportowano pobranego pliku EPUB: konwersja pobranych plików do CBZ jest wyłączona w Ustawieniach",
+  "srvEpubNotConverted": "nie udało się przekonwertować pliku EPUB do CBZ: {detail}",
   "srvNoComicArchiveOrPage": "nie znaleziono archiwum komiksu ani obrazów stron w {detail}",
   "srvArchiveCouldNotBeRead": "nie udało się odczytać archiwum",
   "srvNoComicDataToFinalize": "brak danych komiksu do sfinalizowania",

@@ -17,7 +17,7 @@
 import config from '../config.js';
 import { load } from 'cheerio';
 import { normalizeNumber } from '../matcher.js';
-import { scoreRelease, normalizeSeries, suspiciouslySmall, autoTarget, manualTarget } from '../sources/usenet.js';
+import { scoreRelease, yearScore, normalizeSeries, suspiciouslySmall, autoTarget, manualTarget } from '../sources/usenet.js';
 import { isCollectedSeries, collectedQueries } from '../editions.js';
 import { isBookContext, bookQueries, bookTarget, scoreBookRelease, bookTooSmall } from '../sources/books.js';
 import { logInfo, logWarn } from '../logstore.js';
@@ -55,10 +55,8 @@ export function scoreCandidate(c, target) {
     if (!accepted.includes(normalizeSeries(c.series || c.title))) return null;
     const want = normalizeNumber(target.number);
     if (want !== '' && normalizeNumber(c.number) !== want) return null;
-    let score = 100;
-    const wantYear = String(target.year ?? '').match(/\d{4}/);
-    if (wantYear && c.year) score += (String(c.year) === wantYear[0] ? 20 : -10);
-    return score;
+    const byYear = yearScore(c.year, target);
+    return byYear == null ? null : 100 + byYear;
   }
   return scoreRelease(c.title, target);
 }

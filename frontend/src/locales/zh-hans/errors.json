@@ -130,6 +130,8 @@
   "srvMetadataServiceRegistrationFailedHttp": "注册元数据服务失败（HTTP {detail}",
   "srvMetadataServiceRegistrationReturnedNo": "注册元数据服务未返回密钥",
   "srvMonitorMustBeOneOf": "monitor 必须是以下之一：{detail}",
+  "srvEpubConvertOff": "EPUB 下载未导入：设置中已关闭将下载转换为 CBZ",
+  "srvEpubNotConverted": "无法将 EPUB 转换为 CBZ：{detail}",
   "srvNoComicArchiveOrPage": "在 {detail} 中找不到漫画压缩包或页面图片",
   "srvArchiveCouldNotBeRead": "无法读取该压缩包",
   "srvNoComicDataToFinalize": "没有可完成处理的漫画数据",
