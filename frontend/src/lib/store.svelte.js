@@ -144,7 +144,11 @@ export async function loadFlags() {
       flags.needsOnboarding = s.onboardingDone === false && !String(s.comicvineKeys || '').trim();
     }
   } catch { /* offline */ }
-  // Any enabled source (incl. plugins) → the issue "Search sources" button.
+  await loadSources();
+}
+// Any enabled source (incl. plugins) → the issue "Search sources" button, for
+// everyone who may download, not only whoever can open Settings.
+export async function loadSources() {
   try { flags.anySource = ((await apiGetOk('/api/sources')).sources || []).length > 0; } catch { /* offline: keep last */ }
 }
 
@@ -162,6 +166,8 @@ function collectionScope() {
 // the last good list and badges and sets rail.error, so the page can say the
 // load failed rather than show an empty library.
 let loadSeq = 0; // discards stale responses when the scope changes mid-flight
+let pageSeq = 0; // the same for the pages after the first
+let shownScope = null; // the scope the rows in the list belong to
 export async function loadCollection() {
   rail.loadingMore = false; // cancel any in-flight append's effect from re-appending onto the old set
   const seq = ++loadSeq;
@@ -177,7 +183,10 @@ export async function loadCollection() {
   try {
     const r = await apiGetOk('/api/collection?counts=0&offset=0&limit=' + COLLECTION_PAGE + '&' + scope);
     if (seq !== loadSeq) return;
+    pageSeq++; // a page asked for meanwhile belongs to the rows that go now
+    rail.loadingMore = false;
     rail.rows = r.rows || [];
+    shownScope = scope;
     rail.total = r.total ?? rail.rows.length;
     rail.loaded = true;
     rail.error = '';
@@ -202,17 +211,74 @@ export async function loadCollection() {
 export async function loadMoreCollection() {
   if (rail.loadingMore || !rail.loaded) return;
   if (rail.rows.length >= rail.total) return; // everything for this filter is loaded
+  await loadPage(rail.rows.length);
+}
+
+// One page of rows into the list, at `offset`: added to the end, or in place of
+// the gap a letter jump left there. One request at a time. After a failure the
+// next one waits, longer each time, because the grid asks again at once.
+let failures = 0;
+async function loadPage(offset) {
+  const seq = loadSeq, mine = pageSeq, scope = collectionScope();
+  // Another list has been asked for: nothing more goes into the one on screen.
+  if (scope !== shownScope) return false;
   rail.loadingMore = true;
-  const offset = rail.rows.length;
-  const seq = loadSeq, scope = collectionScope();
+  // Guard against a filter/sort/search change that landed while this was in
+  // flight: a reload (loadSeq) or a new scope means these rows belong to a
+  // list that is no longer on screen, even when the tail length matches.
+  const latest = () => seq === loadSeq && mine === pageSeq;
+  const current = () => latest() && scope === collectionScope();
+  const release = () => { if (latest()) rail.loadingMore = false; };
+  let page;
   try {
-    const r = await apiGetOk('/api/collection?counts=0&offset=' + offset + '&limit=' + COLLECTION_PAGE + '&' + scope);
-    // Guard against a filter/sort/search change that landed while this was in
-    // flight: a reload (loadSeq) or a new scope means these rows belong to a
-    // list that is no longer on screen, even when the tail length matches.
-    if (seq !== loadSeq || scope !== collectionScope()) return;
-    if (r.rows?.length && rail.rows.length === offset) rail.rows = [...rail.rows, ...r.rows];
-  } catch { /* keep what we have */ } finally { if (seq === loadSeq) rail.loadingMore = false; }
+    page = (await apiGetOk('/api/collection?counts=0&offset=' + offset + '&limit=' + COLLECTION_PAGE + '&' + scope)).rows || [];
+  } catch {
+    setTimeout(release, Math.min(60_000, 1000 * 2 ** failures++)); // keep what we have
+    return false;
+  }
+  failures = 0;
+  if (current()) placeRows(offset, page);
+  release();
+  return true;
+}
+const gapAt = (i) => ({ id: 'gap:' + i, gap: true });
+function placeRows(offset, page) {
+  const rows = [...rail.rows];
+  // The library can change between two pages, so a row may come twice.
+  const have = new Set(rows.map((r) => r.id));
+  const fresh = page.filter((r) => !have.has(r.id));
+  // The list ends here, so a jump went by an old count: the places kept for
+  // rows further on go again. Those before them are asked for as they come up.
+  if (page.length < COLLECTION_PAGE && offset < rows.length || !page.length && rows.at(-1)?.gap) {
+    let end = Math.min(rows.length, offset + page.length);
+    if (rows.slice(end).every((r) => r.gap)) {
+      if (!page.length) while (end && rows[end - 1].gap) end--;
+      rows.length = end;
+      rail.total = offset + page.length;
+      if (!page.length) { rail.rows = rows; return; }
+    }
+  }
+  if (offset > rows.length) return; // the rows before it are gone
+  if (offset === rows.length) {
+    // Nothing further: the count was too high, and this is the end.
+    if (!fresh.length) { rail.total = rows.length; return; }
+    rail.rows = [...rows, ...fresh];
+    return;
+  }
+  // `asked` keeps a place that got no row from being asked for again and again.
+  for (let i = offset; i < Math.min(offset + COLLECTION_PAGE, rows.length); i++) {
+    if (rows[i].gap) rows[i] = fresh.shift() || { ...gapAt(i), asked: true };
+  }
+  rail.rows = rows;
+}
+
+// Fill the first gap between two rows of the list, if there is one.
+export function fillGap(start, end) {
+  if (rail.loadingMore || !rail.loaded) return;
+  for (let i = start; i < Math.min(end, rail.rows.length); i++) {
+    const r = rail.rows[i];
+    if (r.gap && !r.asked) { loadPage(Math.floor(i / COLLECTION_PAGE) * COLLECTION_PAGE); return; }
+  }
 }
 
 // Offset (row index) of the first series whose title starts with `letter`, in
@@ -225,38 +291,20 @@ export async function collectionJumpOffset(letter) {
   } catch { return 0; }
 }
 
-// Load pages until the loaded prefix reaches row `n` — the A-Z jump needs a
-// contiguous prefix up to the target, since the grid virtualizes a prefix from
-// row 0. Fetches the missing pages (500 rows each) in parallel, in bounded
-// waves, so a far jump is one round-trip's wait instead of several in series.
-// Aborts cleanly if the scope changes mid-run.
+// Make row `n` part of the list, for the A-Z jump. Only its own page is
+// fetched: the rows in between are left as gaps, which hold the scroll position
+// and are filled when they come into view (fillGap).
 export async function loadUpTo(n) {
-  if (!rail.loaded) return;
-  const PAGE = 500;
-  const WAVE = 8; // concurrent requests per wave — fast without flooding the server
-  const scope = collectionScope();
-  const target = Math.min(n + 1, rail.total);
-  const start = rail.rows.length;
-  if (start >= target) return;
-  const offsets = [];
-  for (let o = start; o < target; o += PAGE) offsets.push(o);
-  rail.loadingMore = true;
-  try {
-    for (let i = 0; i < offsets.length; i += WAVE) {
-      const batch = offsets.slice(i, i + WAVE);
-      const pages = await Promise.all(batch.map((o) =>
-        apiGet('/api/collection?counts=0&offset=' + o + '&limit=' + PAGE + '&' + scope)
-          .then((r) => r?.rows || null).catch(() => null)));
-      // A scope change (filter/sort/search) or a failed page → stop; keep the
-      // contiguous prefix we have rather than splicing a gap into it.
-      if (scope !== collectionScope() || pages.some((p) => p === null)) return;
-      const merged = pages.flat();
-      if (!merged.length) return;
-      // Only append if our tail still lines up with this wave's first offset.
-      if (rail.rows.length !== batch[0]) return;
-      rail.rows = [...rail.rows, ...merged];
-    }
-  } finally { rail.loadingMore = false; }
+  n = Math.min(n, rail.total - 1); // a letter after the last title: the end of the list
+  if (!rail.loaded || n < 0 || collectionScope() !== shownScope || (rail.rows[n] && !rail.rows[n].gap)) return;
+  const seq = ++pageSeq; // a page still on its way was meant for the old end
+  const start = Math.floor(n / COLLECTION_PAGE) * COLLECTION_PAGE;
+  if (start > rail.rows.length) {
+    rail.rows = [...rail.rows, ...Array.from({ length: start - rail.rows.length }, (_, i) => gapAt(rail.rows.length + i))];
+  }
+  await loadPage(start < rail.rows.length ? start : rail.rows.length);
+  // A target at the end of its page needs the next one to fill the screen.
+  if (seq === pageSeq && n - start > COLLECTION_PAGE / 2) await loadMoreCollection();
 }
 
 // Open a series by id: fetch the authoritative detail and derive the header

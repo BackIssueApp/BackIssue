@@ -7,6 +7,7 @@
 import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SELF_DESCRIBED_TYPES, SERIES_TYPES } from './db.js';
 
 const threadFile = path.join(path.dirname(fileURLToPath(import.meta.url)), 'countWorker.thread.js');
 
@@ -46,12 +47,20 @@ function ensureWorker() {
 
 /** Run a single-row SELECT off the main thread. Returns null when no worker is
  *  available (caller should fall back to running it synchronously). */
-export function workerGetRow(sql, params) {
+export const workerGetRow = (sql, params) => send({ sql, params });
+
+/** Run one of the thread's named jobs ('stats', 'collection') there. Null when
+ *  there is no worker. */
+export const workerCall = (job, args) => send({ job, args, types: { all: [...SERIES_TYPES], own: [...SELF_DESCRIBED_TYPES] } });
+/** The database the worker reads. */
+export const workerDb = () => dbPath;
+
+function send(msg) {
   const w = ensureWorker();
   if (!w) return null;
   return new Promise((resolve, reject) => {
     const id = ++seq;
     pending.set(id, { resolve, reject });
-    w.postMessage({ id, sql, params });
+    w.postMessage({ id, ...msg });
   });
 }

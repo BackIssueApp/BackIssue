@@ -17,7 +17,15 @@ const selfDescribedSql = () => {
   return types.length ? `s.type IN (${types.map((t) => `'${t}'`).join(',')})` : '0';
 };
 
-export function collectionStats(db, config = {}, { includeRestricted = true } = {}) {
+/** The metadata sources in use, and whether the first has a key: the part that
+ *  depends on settings and plugins, which a worker thread does not have. */
+export function metadataInUse(config) {
+  let ids = [];
+  try { ids = enabledMetadataProviders(config).map((p) => p.id); } catch { ids = ['hosted']; }
+  return { ids, key: !!cvKey(config.comicvineKeys) };
+}
+
+export function collectionStats(db, config = {}, { includeRestricted = true, sources = metadataInUse(config) } = {}) {
   // Titles of restricted series must not reach viewers without
   // library.restricted: the gaps table and recent-imports list are filtered.
   // Aggregate counts (files, publishers) stay global — numbers, not titles.
@@ -100,11 +108,10 @@ export function collectionStats(db, config = {}, { includeRestricted = true } = 
     FROM library_files`).get();
   // The sources actually in use, in order (the app-wide list). Only usable
   // ones are returned, falling back to the built-in service.
-  let inUse = [];
-  try { inUse = enabledMetadataProviders(config).map((p) => p.id); } catch { inUse = ['hosted']; }
+  const inUse = sources.ids;
   const primary = inUse[0] || 'hosted';
   const comicvine = {
-    keys: primary === 'hosted' ? (cvKey(config.comicvineKeys) ? 1 : 0) : 1,
+    keys: primary === 'hosted' ? (sources.key ? 1 : 0) : 1,
     source: primary === 'hosted' ? 'hosted' : primary === 'comicvine' ? 'comicvine' : 'other',
     sources: inUse.length || 1,
     volumes: cv.volumes || 0,

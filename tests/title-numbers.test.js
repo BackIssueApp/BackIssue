@@ -164,7 +164,7 @@ for (const name of ['Batman #001-006.cbz', 'Batman 001 & 002.cbz', 'Superman #00
     await s.download(1);
     await removeExtraCopies(s.db, s.sid);
     assert.ok(fs.existsSync(p) && fs.existsSync(annual));
-    const d = seriesDetail(s.db, s.sid);
+    const d = await seriesDetail(s.db, s.sid);
     assert.equal(d.duplicates, 0);
   });
 }
@@ -206,7 +206,7 @@ test('the first issues of two dated runs are not copies, assigned by hand or not
   const fresh = await s.add('Batman V2020 #001.cbz', { cv_issue_id: 101 });
   const replaced = () => copiesReplacedBy(s.db, D.getLibraryFile(s.db, fresh), s.sid, { known: true }).map((f) => f.path);
   assert.deepEqual(replaced(), []);
-  assert.equal(seriesDetail(s.db, s.sid).duplicates, 0);
+  assert.equal((await seriesDetail(s.db, s.sid)).duplicates, 0);
   D.setFileIssueOverride(s.db, old, 101);
   assert.deepEqual(replaced(), []);
   const plain = await s.add('Batman 001 (2016).cbz', { cv_issue_id: 101 });
@@ -231,7 +231,7 @@ test('a differing run in the tag counts even when the names agree', async (t) =>
   const fresh = await s.add('Batman V2020 #001 (2).cbz', { ci_volume: '2020', cv_issue_id: 101 });
   await s.add('Batman V2020 #001.cbr', { ci_volume: '2011', cv_issue_id: 101, valid: 0 });
   assert.deepEqual(copiesReplacedBy(s.db, D.getLibraryFile(s.db, fresh), s.sid, { known: true }), []);
-  assert.equal(seriesDetail(s.db, s.sid).duplicates, 0);
+  assert.equal((await seriesDetail(s.db, s.sid)).duplicates, 0);
   assert.equal(supersededFiles(s.db, s.sid).length, 0);
   s.db.prepare('UPDATE library_files SET ci_volume=NULL WHERE path=?').run(fresh);
   assert.deepEqual(copiesReplacedBy(s.db, D.getLibraryFile(s.db, fresh), s.sid, { known: true }), []);
@@ -256,7 +256,7 @@ test('files assigned by hand but tagged as different issues are not duplicates',
   for (const [name, n, valid] of [['a.cbz', '1', 1], ['b.cbz', '5', 1], ['c.cbz', '6', 0]]) {
     D.setFileIssueOverride(s.db, await s.add(name, { ci_number: n, cv_issue_id: 101, valid }), 101);
   }
-  assert.equal(seriesDetail(s.db, s.sid).duplicates, 0);
+  assert.equal((await seriesDetail(s.db, s.sid)).duplicates, 0);
   assert.equal(supersededFiles(s.db, s.sid).length, 0);
 });
 
@@ -300,7 +300,7 @@ test('tags naming different runs keep both files', async (t) => {
   await s.add('Batman 001.cbz', { ci_volume: '2016', cv_issue_id: 101 });
   const fresh = await s.add('Batman #001.cbz', { ci_volume: '2020', cv_issue_id: 101 });
   assert.deepEqual(copiesReplacedBy(s.db, D.getLibraryFile(s.db, fresh), s.sid, { known: true }), []);
-  assert.equal(seriesDetail(s.db, s.sid).duplicates, 0);
+  assert.equal((await seriesDetail(s.db, s.sid)).duplicates, 0);
 });
 
 test('the first issues of two numbered runs are not copies', async (t) => {
@@ -308,7 +308,7 @@ test('the first issues of two numbered runs are not copies', async (t) => {
   await s.add('Batman Vol. 2 #001.cbz', { cv_issue_id: 101 });
   const fresh = await s.add('Batman Vol. 3 #001.cbz', { cv_issue_id: 101 });
   assert.deepEqual(copiesReplacedBy(s.db, D.getLibraryFile(s.db, fresh), s.sid, { known: true }), []);
-  assert.equal(seriesDetail(s.db, s.sid).duplicates, 0);
+  assert.equal((await seriesDetail(s.db, s.sid)).duplicates, 0);
 });
 
 test('a tag naming another series keeps the file, even under the same name', async (t) => {

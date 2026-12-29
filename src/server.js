@@ -5,9 +5,9 @@ import crypto from 'node:crypto';
 import fssync from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import config from './config.js';
-import { initCountWorker, workerGetRow } from './countWorker.js';
+import { initCountWorker, workerGetRow, workerCall, workerDb } from './countWorker.js';
 import { updateSearchIndex } from './searchIndex.js';
-import { listSeries, listIssues, queueIssues, countByStatus, requeueFailed, clearFailed, listQueue, cancelQueued, cancelIssue, collectionSeries, collectionCounts, collectionPage, collectionJumpQuery, jumpOffsetFromRow, collectionBucketsQuery, bucketsFromRow, buildCollCountSql, collCountRowToResult, setSeriesPath, getSeriesById, defaultLibrary, setDefaultLibrary, reorderLibraries, getSeriesByCvId, getCvIssue, ensureCvIssueRow, clearIssuesForRedownload, listImportHistory, listFailedGrabs, listBlacklist, deleteBlacklistEntry, clearBlacklist, listWantedIssues, activePackGrabs, listCvIssues, setSeriesRestricted, isSeriesRestricted, setSeriesType, restrictedSeriesIds, isCvIssueRestricted, createLibrary, listLibraries, libraryFolders, updateLibrary, deleteLibrary, assignSeriesLibrary, setUserFollow, updateCvSeriesUser, updateCvIssueUser, resetCvSeriesUser, resetCvIssueUser, setMonitor, setIssueWants, clearIssuePicks, wantStates, MONITOR_STATES } from './db.js';
+import { listSeries, listIssues, queueIssues, countByStatus, requeueFailed, clearFailed, listQueue, cancelQueued, cancelIssue, collectionSeries, collectionCounts, collectionPage, collectionJumpQuery, jumpOffsetFromRow, collectionBucketsQuery, bucketsFromRow, buildCollCountSql, collCountRowToResult, setSeriesPath, getSeriesById, defaultLibrary, setDefaultLibrary, reorderLibraries, getSeriesByCvId, getCvIssue, ensureCvIssueRow, clearIssuesForRedownload, listImportHistory, listFailedGrabs, listBlacklist, deleteBlacklistEntry, clearBlacklist, listWantedIssues, activePackGrabs, listCvIssues, setSeriesRestricted, isSeriesRestricted, setSeriesType, restrictedSeriesIds, isCvIssueRestricted, createLibrary, listLibraries, libraryFolders, updateLibrary, deleteLibrary, assignSeriesLibrary, setUserFollow, updateCvSeriesUser, updateCvIssueUser, resetCvSeriesUser, resetCvIssueUser, setMonitor, setIssueWants, clearIssuePicks, wantStates, MONITOR_STATES, SERIES_TYPES } from './db.js';
 import { resolveSeriesDir, defaultRootedDir, parseRootFolders } from './paths.js';
 import { planSeries, refileSeries, planLibrary, canRefile } from './refile.js';
 import { seriesFolderFromPattern, fileStemFromPattern } from './naming.js';
@@ -1288,7 +1288,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   });
 
   // Alternative search names for a volume (indexers that name it differently).
-  app.post('/api/collection/:id/aliases', (req, res) => res.json(setAliases(Number(req.params.id), req.body?.aliases ?? '')));
+  app.post('/api/collection/:id/aliases', async (req, res) => res.json(await setAliases(Number(req.params.id), req.body?.aliases ?? '')));
 
   // Built-in metadata service: registration status + live round-trip test.
   // Provisions the instance key if this install doesn't have one yet (that IS
@@ -1359,23 +1359,27 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // at 320k series) — cache per visibility for a minute; it's a dashboard, not
   // a live feed, and recomputing it per visit blocked the event loop.
   const statsCache = new Map(); // includeRestricted → { at, data }
+  const statsFirst = new Map(); // includeRestricted → the computation under way
   // Stale-while-revalidate: an expired entry is still served at once, and the
   // recompute runs after the response has gone out.
-  app.get('/api/stats', (req, res) => {
+  app.get('/api/stats', async (req, res) => {
     const inclR = canRestricted(req);
     const hit = statsCache.get(inclR);
     if (hit) {
       res.json(hit.data);
       if (Date.now() - hit.at >= 60_000 && !hit.refreshing) {
         hit.refreshing = true;
-        setImmediate(() => {
-          try { statsCache.set(inclR, { at: Date.now(), data: stats({ includeRestricted: inclR }) }); }
+        setImmediate(async () => {
+          try { statsCache.set(inclR, { at: Date.now(), data: await stats({ includeRestricted: inclR }) }); }
           catch { hit.refreshing = false; }
         });
       }
       return;
     }
-    const data = stats({ includeRestricted: inclR });
+    // Several first visits at once share one computation.
+    const first = statsFirst.get(inclR) || Promise.resolve(stats({ includeRestricted: inclR })).finally(() => statsFirst.delete(inclR));
+    statsFirst.set(inclR, first);
+    const data = await first;
     statsCache.set(inclR, { at: Date.now(), data });
     res.json(data);
   });
@@ -1727,7 +1731,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   };
   const countsFor = (opts) => {
     const key = JSON.stringify([opts.userId, opts.includeRestricted, opts.library ?? null, opts.search || '',
-      opts.filter || 'all', opts.restrictIds || null, opts.excludeIds || null, opts.collectionsOnly || false, opts.excludeSelfDescribed || false]);
+      opts.filter || 'all', opts.restrictIds || null, opts.excludeIds || null, opts.collectionsOnly || false, opts.excludeSelfDescribed || false, opts.keys]);
     return swrGet(countsCache, key, () => computeCounts(opts));
   };
   // A facet selection's answer, from the first collection filter that claims
@@ -1827,20 +1831,35 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     const version = dbVersion(db);
     let hit = mobileListCache.get(key);
     if (!hit || hit.version !== version) {
-      hit = { version, body: JSON.stringify(collectionSeries(db, { ...opts, excludeSelfDescribed: true })) };
-      if (mobileListCache.size > 50) mobileListCache.clear();
-      mobileListCache.set(key, hit);
+      hit = { version, body: await mobileList({ ...opts, excludeSelfDescribed: true }) };
+      // Bounded by size: one reply of a very large library can be 100 MB.
+      mobileListCache.delete(key);
+      let room = 48 * 1024 * 1024 - hit.body.length;
+      for (const [k, v] of [...mobileListCache].reverse()) if ((room -= v.body.length) < 0) mobileListCache.delete(k);
+      if (hit.body.length <= 48 * 1024 * 1024) mobileListCache.set(key, hit);
     }
     res.type('application/json').send(hit.body);
   });
   const mobileListCache = new Map();
+  // Built on the worker, which has its own connection to the same file. A
+  // search can ask plugins, and those only run here.
+  const mobileList = async (opts) => {
+    if (!opts.search && db.name === workerDb()) {
+      try { const body = await workerCall('collection', opts); if (body) return body; } catch { /* here, then */ }
+    }
+    return JSON.stringify(collectionSeries(db, opts));
+  };
   // Per-filter counts for the library filter chips (independent of the active
   // filter, so switching chips doesn't change the badges). Accepts the same
   // facet/collections scope as /api/collection so the SPA can fetch counts in
   // parallel with the page instead of fusing them into one blocking request.
   app.get('/api/collection/counts', async (req, res) => {
+    // The active filter's own number too: the list needs it to know where it
+    // ends, and a library type (books, say) has no badge.
+    const active = String(req.query.filter || '');
+    const typed = active === 'comics' || SERIES_TYPES.includes(active);
     const opts = {
-      keys: COLLECTION_CHIP_KEYS, filter: 'all',
+      keys: typed && !COLLECTION_CHIP_KEYS.includes(active) ? [...COLLECTION_CHIP_KEYS, active] : COLLECTION_CHIP_KEYS, filter: 'all',
       search: req.query.search, includeRestricted: canRestricted(req), userId: req.user.id,
       library: req.query.library ? Number(req.query.library) : null,
       collectionsOnly: req.query.collections === '1' || req.query.collections === 'true',
@@ -1943,11 +1962,12 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     try { assignSeriesLibrary(db, Number(req.params.id), req.body?.libraryId ?? null); res.json({ ok: true }); }
     catch (e) { res.status(400).json({ error: String(e?.message || e) }); }
   });
-  app.get('/api/collection/:id', (req, res) => {
+  app.get('/api/collection/:id', async (req, res) => {
     // A restricted series is invisible to roles without the permission.
     if (!canRestricted(req) && isSeriesRestricted(db, Number(req.params.id))) return res.status(404).json({ error: 'not found' });
-    const d = seriesDetail(db, Number(req.params.id), req.user.id);
-    if (!d) return res.status(404).json({ error: 'not found' });
+    const d = await seriesDetail(db, Number(req.params.id), req.user.id);
+    // (Asked again: the files were looked up in between.)
+    if (!d || (!canRestricted(req) && isSeriesRestricted(db, Number(req.params.id)))) return res.status(404).json({ error: 'not found' });
     const row = getSeriesById(db, Number(req.params.id));
     // What ships next for this series, from the weekly release list (this
     // week + next), so the page can say "Next: #12 · 16 Sep".

@@ -51,6 +51,9 @@ export function validateCron(expr) {
 export function cronMatches(parsed, date) {
   const d = date instanceof Date ? date : new Date(date);
   if (!parsed.minute.has(d.getMinutes()) || !parsed.hour.has(d.getHours()) || !parsed.month.has(d.getMonth() + 1)) return false;
+  return dayMatches(parsed, d);
+}
+function dayMatches(parsed, d) {
   const domOk = parsed.dom.has(d.getDate());
   const dowOk = parsed.dow.has(d.getDay());
   // vixie rule: both restricted → OR; otherwise the restricted one gates.
@@ -59,14 +62,14 @@ export function cronMatches(parsed, date) {
 }
 
 // The first minute-aligned time STRICTLY AFTER `afterMs` that matches, or null
-// within the horizon (400 days covers every valid pattern incl. "Feb 29-ish"
-// gaps; anything rarer is a typo we'd rather surface as never-due).
+// within the horizon: nine years, since 29 February can be eight away. A date
+// that doesn't exist (31 February) is never due.
 export function nextCronTime(expr, afterMs) {
   const parsed = typeof expr === 'string' ? parseCron(expr) : expr;
   const d = new Date(afterMs);
   d.setSeconds(0, 0);
   d.setMinutes(d.getMinutes() + 1);
-  const horizon = afterMs + 400 * 24 * 3600 * 1000;
+  const horizon = afterMs + 9 * 366 * 24 * 3600 * 1000;
   while (d.getTime() <= horizon) {
     if (cronMatches(parsed, d)) return d.getTime();
     // Skip ahead cheaply: wrong month → jump to the 1st of next month.
@@ -74,6 +77,8 @@ export function nextCronTime(expr, afterMs) {
       d.setMonth(d.getMonth() + 1, 1); d.setHours(0, 0, 0, 0);
       continue;
     }
+    if (!dayMatches(parsed, d)) { d.setDate(d.getDate() + 1); d.setHours(0, 0, 0, 0); continue; }
+    if (!parsed.hour.has(d.getHours())) { d.setMinutes(60, 0, 0); continue; }
     d.setMinutes(d.getMinutes() + 1);
   }
   return null;

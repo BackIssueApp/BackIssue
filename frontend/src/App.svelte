@@ -1,7 +1,7 @@
 <script>
   import { untrack } from 'svelte';
   import { route, navigate, goBack, OVERLAY_PATHS, activeDrawer } from './lib/router.svelte.js';
-  import { rail, railSelect, detail, flags, loadCollection, openVolume, clearDetail, loadFlags, startOpsTracking, librarySort, PLACEHOLDER_TITLE } from './lib/store.svelte.js';
+  import { rail, railSelect, detail, flags, loadCollection, openVolume, clearDetail, loadFlags, loadSources, startOpsTracking, librarySort, PLACEHOLDER_TITLE } from './lib/store.svelte.js';
   import Icon from './lib/Icon.svelte';
   import { startStatusPolling } from './lib/status.svelte.js';
   import { startEvents } from './lib/events.svelte.js';
@@ -176,6 +176,7 @@ import EditMetadataModal from './components/EditMetadataModal.svelte';
     // asking for them only produced 403s in the console.
     if (can('library.manage')) startOpsTracking();
     if (can('settings.manage')) loadFlags();
+    else if (can('downloads.grab')) loadSources();
     loadClientPlugins();
     // Warm the section-page chunks once the app is idle, so the first click
     // on one doesn't wait on the network (fetch only; nothing mounts).

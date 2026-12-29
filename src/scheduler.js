@@ -47,11 +47,14 @@ export function createScheduler({ db = null, now = () => Date.now() } = {}) {
   function runNow(key) {
     const t = tasks.find((x) => x.key === key);
     if (!t || t.running) return false;
+    // Saved first: when that fails (a busy database) nothing has changed here,
+    // so the next pass tries again instead of waiting for a run that never began.
+    const at = now();
+    if (db) setScheduleLastRun(db, key, at);
     t.running = true;
-    t.runStartedAt = now();
+    t.runStartedAt = at;
     t.stallWarned = false;
-    t.lastRun = t.runStartedAt;
-    if (db) setScheduleLastRun(db, key, t.lastRun);
+    t.lastRun = at;
     const started = t.runStartedAt;
     Promise.resolve()
       .then(() => t.run())

@@ -22,7 +22,8 @@ fi
 mkdir -p "$DATA_DIR"
 # Fix ownership recursively only when the data dir isn't already the run user —
 # fast on restarts, and avoids walking a large downloads dir every boot.
-if [ "$(stat -c %u "$DATA_DIR" 2>/dev/null)" != "$PUID" ]; then
+# (The browser image has seen to it already, file by file.)
+if [ -z "$BACKISSUE_AS_USER" ] && [ "$(stat -c %u "$DATA_DIR" 2>/dev/null)" != "$PUID" ]; then
   echo "backissue: setting ownership of $DATA_DIR to $PUID:$PGID (first run / id change)…"
   chown -R "$PUID:$PGID" "$DATA_DIR" 2>/dev/null || true
 fi

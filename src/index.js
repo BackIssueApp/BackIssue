@@ -34,14 +34,15 @@ import { createScheduler } from './scheduler.js';
 import { createDownloadMonitor, CLIENT_SOURCES } from './downloadmonitor.js';
 import { activeMedia as activeMediaList, emitMedia } from './mediadownload.js';
 import { tagAllUntagged, convertAllCbr, unwrapNestedArchives, redownloadCorrupt, removeAllDuplicates, verifyLibrary, relinkAllCv, scanEntireLibrary, backupDatabase, renameAllFiles, removeGhostSeries } from './tools.js';
-import { collectionStats } from './stats.js';
+import { collectionStats, metadataInUse } from './stats.js';
+import { workerCall } from './countWorker.js';
 import { installConsoleCapture, attachLogDb, listLogs, clearLogs, logInfo, logWarn, logError, logCounts, logCategories } from './logstore.js';
 import { startWatchdog } from './watchdog.js';
 import { seriesDetail } from './copies.js';
 import { runCvMatch as runCvMatchLib, relinkMatchedSeries, cacheAndLink, addSeriesFromCv, refreshCvVolume, refreshAllIssueDetails, rankCandidates, rematchMismatched, mergeDuplicateSeries } from './cvmatch.js';
 import { getSeriesById, untrackSeries, getCvIssue, upsertSeries, setSeriesPath,
   ensureCvIssueRow, recordGrab, getGrab, setGrabStatus, setIssueStatus, setSeriesAliases, setSeriesType, listLibraries, libraryFolders, createLibrary, assignSeriesLibrary, seriesSearchNames,
-  clearImportCandidates, upsertImportCandidate, listImportCandidates, getImportCandidate, setImportCandidateMatch, setImportCandidateStatus, readyImportCandidates, listWantedIssues, withIssueDates, restrictedSeriesIds, getSeriesByCvId, queueIssues, getCvSeries, fulfilPicks } from './db.js';
+  clearImportCandidates, upsertImportCandidate, listImportCandidates, getImportCandidate, setImportCandidateMatch, setImportCandidateStatus, readyImportCandidates, listWantedIssues, withIssueDates, restrictedSeriesIds, getSeriesByCvId, getSeriesByUrl, queueWanted, queueIssues, getCvSeries, fulfilPicks } from './db.js';
 import { searchNewznab } from './newznab.js';
 import { makeNzbClient } from './nzbclients.js';
 import { searchTorznab } from './torznab.js';
@@ -557,9 +558,9 @@ async function runImportScan({ fresh = false } = {}) {
 // series. Files are indexed in place (the folder becomes the comic's location).
 // Without `restricted`, what would change a series the caller can't see stays put.
 async function runImport({ restricted = true } = {}) {
+  const hidden = (c) => !restricted && (c.cv_id ? [getSeriesByCvId(db, c.cv_id), getSeriesByUrl(db, 'cv:' + c.cv_id)] : [getSeriesByUrl(db, 'local:' + c.folder)]).some((s) => s?.restricted);
   if (state.import.running) return { busy: true };
-  const hidden = restricted ? new Set() : restrictedSeriesIds(db);
-  const ready = readyImportCandidates(db).filter((c) => !(c.cv_id && hidden.has(getSeriesByCvId(db, c.cv_id)?.id)));
+  const ready = readyImportCandidates(db).filter((c) => !hidden(c));
   if (!ready.length) return { error: 'nothing to import' };
   state.import = { running: true, phase: 'importing', done: 0, total: ready.length, imported: 0 };
   const job = startJob('import-run', 'Import library');
@@ -567,6 +568,7 @@ async function runImport({ restricted = true } = {}) {
     let client; try { client = cvClient(); } catch { /* unmatched-only import still works */ }
     let done = 0, imported = 0;
     for (const c of ready) {
+      if (hidden(c)) continue; // restricted while the ones before it were imported
       try {
         // Handler candidates: the owning plugin files the item into its
         // library and catalogs it (a throw lands in the catch below).
@@ -624,7 +626,7 @@ async function cleanupSeriesFiles(seriesId) {
   const removed = superseded + extra.removed;
   const title = getSeriesById(db, seriesId)?.title || 'series ' + seriesId;
   if (removed) logInfo(`Removed ${removed} duplicate file(s) from ${title}${extra.removed ? ` — kept: ${extra.kept.join(', ')}; removed: ${extra.deleted.join(', ')}` : ''}`, 'library');
-  return { removed, detail: seriesDetail(db, seriesId) };
+  return { removed, detail: await seriesDetail(db, seriesId) };
 }
 
 // Check this week's new releases and cross-reference them against tracked
@@ -644,7 +646,8 @@ async function checkReleases({ week, year } = {}) {
       // "wanted" before it exists on ComicVine). Only when checking the
       // current week; browsing history leaves the lookahead alone.
       const cur = currentWeek();
-      if (!week || (wk === cur.week && yr === cur.year)) {
+      const thisWeek = Number(wk) === Number(cur.week) && Number(yr) === Number(cur.year);
+      if (thisWeek) {
         const pick = (list, w, y) => (list || []).filter((x) => x.tracked && x.seriesId)
           .map((x) => ({ seriesId: x.seriesId, number: x.number, shipdate: x.shipdate, issueId: x.issueId, owned: x.owned, collected: x.collected, week: w, year: y }));
         let upcoming = pick(r.releases, wk, yr);
@@ -661,12 +664,12 @@ async function checkReleases({ week, year } = {}) {
       // Deduped against the notification already stored for this week, so a
       // restart (deploys, updates) doesn't post it again — the in-memory key
       // this used to rely on reset every boot.
-      const weekUrl = `/releases?week=${wk}&year=${yr}`;
+      const weekUrl = thisWeek ? `/releases?week=${cur.week}&year=${cur.year}` : `/releases?week=${wk}&year=${yr}`;
       const told = db.prepare("SELECT 1 FROM notifications WHERE type = 'release.week' AND url = ? LIMIT 1").get(weekUrl);
       const hidden = restrictedSeriesIds(db); // everyone gets this one
       const ours = (r.releases || []).filter((x) => x.tracked && !hidden.has(x.seriesId));
       // Only for this week: someone looking through older ones announces nothing.
-      if (ours.length && !told && (!week || (wk === cur.week && yr === cur.year))) {
+      if (ours.length && !told && thisWeek) {
         const singles = ours.filter((x) => !x.collected);
         const named = singles.slice(0, 3).map((x) => `${x.series} #${x.number ?? '?'}`);
         const more = singles.length - named.length;
@@ -761,7 +764,7 @@ async function refreshVolume(seriesId) {
         else { logInfo(`Refreshed issue details for ${title}: ${res.done - res.failed}/${res.total}`, 'collection'); job.finish({ updated: res.done - res.failed, failed: res.failed }); }
       })
       .catch((e) => job.fail(e));
-    return { ...r, detailSweep: true, detail: seriesDetail(db, seriesId) };
+    return { ...r, detailSweep: true, detail: await seriesDetail(db, seriesId) };
   } catch (e) { return { error: String(e?.message || e) }; }
 }
 
@@ -799,9 +802,9 @@ async function cvSetManual(seriesId, comicvineId) {
 }
 
 // Set a volume's alternative search names (for indexers that name it differently).
-function setAliases(seriesId, aliases) {
+async function setAliases(seriesId, aliases) {
   setSeriesAliases(db, Number(seriesId), aliases);
-  return { detail: seriesDetail(db, Number(seriesId)), searchNames: seriesSearchNames(db, Number(seriesId)) };
+  return { detail: await seriesDetail(db, Number(seriesId)), searchNames: seriesSearchNames(db, Number(seriesId)) };
 }
 
 // A picked issue that has landed on disk: tell whoever asked for it (a
@@ -856,18 +859,12 @@ async function runWantedSearch() {
   try {
     settlePicks(); // anything that arrived by other means (scans, packs) retires its pick
     const batch = Math.max(1, Number(config.wantedSearchBatch) || 25);
-    const { items, total } = listWantedIssues(db, { hideUnreleased: true, limit: 500 });
-    const ids = [];
-    for (const it of items) {
-      if (ids.length >= batch) break;
-      if (it.queue_status) continue; // queued/downloading/failed/… — leave it be
-      ids.push(ensureCvIssueRow(db, { seriesId: it.series_id, cvIssueId: it.cv_issue_id, number: it.issue_number, title: it.issue_name }));
-    }
-    queueIssues(db, ids);
+    const { items, total } = listWantedIssues(db, { hideUnreleased: true, lane: 'new', limit: batch });
+    const ids = queueWanted(db, items);
     if (ids.length && !state.queue.running) {
       Promise.resolve(runDownloads()).catch((e) => { state.queue.error = String(e); });
     }
-    logInfo(`Wanted search: queued ${ids.length} of ${total} missing issue(s)`, 'download');
+    logInfo(`Wanted search: queued ${ids.length} of ${total} missing issue(s) not searched yet`, 'download');
     job.finish({ queued: ids.length, wanted: total });
     return { queued: ids.length, wanted: total };
   } catch (e) { job.fail(e); throw e; }
@@ -883,8 +880,9 @@ async function runRecentSearch() {
   const job = startJob('recent-search', 'Search new releases');
   try {
     const days = Math.max(1, Number(config.recentSearchDays) || 14);
-    const { items, total } = listWantedIssues(db, { releasedWithinDays: days, limit: 200 });
+    const { items, total } = listWantedIssues(db, { releasedWithinDays: days, lane: 'retry', limit: 200 });
     const fresh = [], failed = [];
+    db.transaction(() => {
     for (const it of items) {
       // 'pending' is PARKED (a cancelled or interrupted queue entry), not
       // in-flight — inside the new-releases window it gets picked back up:
@@ -900,7 +898,8 @@ async function runRecentSearch() {
     clearIssuesForRedownload(db, failed);
     const ids = [...fresh, ...failed];
     queueIssues(db, ids);
-    if (ids.length && !state.queue.running) {
+    })();
+    if (fresh.length + failed.length && !state.queue.running) {
       Promise.resolve(runDownloads()).catch((e) => { state.queue.error = String(e); });
     }
     logInfo(`New releases: queued ${fresh.length} new, retried ${failed.length} failed (of ${total} recent missing)`, 'download');
@@ -1319,7 +1318,11 @@ const app = createApp({
   toolsState,
   runLibraryRefile,
   refileState,
-  stats: (opts) => collectionStats(db, config, opts),
+  stats: async (opts) => {
+    const args = { ...opts, sources: metadataInUse(config) };
+    try { return await workerCall('stats', args) ?? collectionStats(db, config, args); }
+    catch { return collectionStats(db, config, args); } // no worker: here, as before
+  },
   listSources: () => orderedSources(config).map((s) => ({ id: s.id, label: s.label || s.id })),
   // Settings cards of toolkit-defined sources (enabled or not), and their
   // connection test — the UI renders the card, so a site plugin needs no client code.
@@ -1455,9 +1458,10 @@ function requestRestart() {
   const supervised = fss.existsSync('/.dockerenv') || !!process.env.BACKISSUE_SUPERVISED;
   console.log(`restart requested (${supervised ? 'supervised: exiting for the supervisor' : 're-exec'})`);
   let relaunched = false;
-  const relaunch = () => {
+  const relaunch = async () => {
     if (relaunched) return;
     relaunched = true;
+    await closeDown();
     if (!supervised) {
       const child = spawn(process.execPath, process.argv.slice(1), {
         cwd: process.cwd(),
@@ -1518,6 +1522,18 @@ const pluginCleanups = [];
   }
 })();
 
+// What every way out does first, a restart included: plugins let go of what they
+// hold (a browser, a connection), then the database is closed. A plugin that
+// hangs gets a few seconds, less than Docker waits before it kills the app.
+let closing = null;
+function closeDown() {
+  return closing ??= (async () => {
+    const all = Promise.allSettled(pluginCleanups.map(async (c) => c()));
+    await Promise.race([all, new Promise((r) => setTimeout(r, 5000))]);
+    try { db.close(); } catch { /* a query is still running: WAL covers it */ }
+  })();
+}
+
 // Clean shutdown on Ctrl+C: run plugin cleanups (e.g. close a browser so the
 // persistent profile isn't left locked by an orphaned process).
 let shuttingDown = false;
@@ -1526,7 +1542,7 @@ async function shutdown(signal) {
   shuttingDown = true;
   try { logInfo(`Shutting down (${signal || 'signal'})`, 'app'); } catch { /* ignore */ }
   console.log('\nShutting down…');
-  for (const c of pluginCleanups) { try { await c(); } catch { /* ignore */ } }
+  await closeDown();
   process.exit(0);
 }
 process.on('SIGINT', () => shutdown('SIGINT'));

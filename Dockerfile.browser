@@ -15,7 +15,7 @@ FROM node:22-bookworm
 # watchdog (src/watchdog.js) in every deployment without an init process,
 # and orphaned processes (health-check probes) piled up as zombies.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends xvfb xauth tini libjemalloc2 \
+    && apt-get install -y --no-install-recommends xvfb xauth tini gosu libjemalloc2 \
     && rm -rf /var/lib/apt/lists/* \
     && tini --version
 
@@ -24,7 +24,9 @@ WORKDIR /app
 # Install JS deps first (layer caching), then Chromium + its system libraries.
 COPY package.json package-lock.json* ./
 RUN npm install --omit=dev
-RUN npx patchright install --with-deps chromium
+# Outside root's home, so the app can also run as PUID:PGID.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN npx patchright install --with-deps chromium && chmod -R a+rX /ms-playwright
 
 COPY . .
 # Build the web UI (Svelte → frontend/dist, which the server serves). Dev
@@ -41,7 +43,7 @@ RUN rm -f frontend/package-lock.json \
 
 # Normalize line endings (repo may be checked out with CRLF on Windows) and make
 # the entrypoint executable.
-RUN sed -i 's/\r$//' /app/docker/entrypoint-browser.sh && chmod +x /app/docker/entrypoint-browser.sh
+RUN sed -i 's/\r$//' /app/docker/entrypoint-browser.sh /app/docker/entrypoint.sh && chmod +x /app/docker/entrypoint-browser.sh /app/docker/entrypoint.sh
 
 # Persisted data lives on the mounted volume, not in the image: point the app's
 # writable paths (db, settings, downloads, profile, staging, plugins) at /data.

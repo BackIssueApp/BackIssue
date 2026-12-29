@@ -3,29 +3,35 @@
   import { detail } from '../lib/store.svelte.js';
   import { apiPost } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { latestGuard } from '../lib/util.js';
 
   const m = $state({ target: null, context: '', query: '', results: null, searched: null, errors: [], note: '', searching: false });
 
   export function openSourceSearch(cvIssueId, number) {
-    m.target = { cvIssueId, number };
+    m.target = { cvIssueId, number, seriesId: detail.series?.id, seriesTitle: detail.series?.title };
     m.context = `${detail.series?.title || t('sourceSearchModal.fallbackSeries')} #${number ?? '?'}`;
     m.query = '';
     m.results = null; m.searched = null; m.errors = []; m.note = ''; m.searching = false;
     openModal('search');
     // Auto-search from the issue's identity; a typed query overrides it.
-    doSearch({ seriesId: detail.series?.id, cvIssueId, number });
+    doSearch({ seriesId: m.target.seriesId, cvIssueId, number });
   }
 
   export function runSearch() {
     const q = m.query.trim();
-    doSearch({ query: q || undefined, seriesId: detail.series?.id, cvIssueId: m.target?.cvIssueId, number: m.target?.number });
+    doSearch({ query: q || undefined, seriesId: m.target?.seriesId, cvIssueId: m.target?.cvIssueId, number: m.target?.number });
   }
 
+  // Only the last search counts: a slow earlier one, perhaps for another issue,
+  // must not fill the list.
+  const searchSeq = latestGuard();
   async function doSearch(body) {
+    const isLatest = searchSeq();
     m.searching = true; m.note = ''; m.results = null; m.errors = [];
     let data;
     try { data = await apiPost('/api/search', body); }
-    catch { m.searching = false; m.note = t('sourceSearchModal.searchFailed'); return; }
+    catch { if (isLatest()) { m.searching = false; m.note = t('sourceSearchModal.searchFailed'); } return; }
+    if (!isLatest()) return;
     m.searching = false;
     m.errors = data.errors || [];
     if (!data.sources || !data.sources.length) { m.note = t('sourceSearchModal.noSources'); m.results = []; return; }
@@ -63,10 +69,10 @@
     try {
       res = await apiPost('/api/search/grab', {
         result: r,
-        seriesId: detail.series?.id,
+        seriesId: m.target?.seriesId,
         cvIssueId: m.target?.cvIssueId,
         number: m.target?.number,
-        name: detail.series?.title ? `${detail.series.title} #${m.target?.number}` : r.title,
+        name: m.target?.seriesTitle ? `${m.target.seriesTitle} #${m.target?.number}` : r.title,
       });
     } catch (e) { res = { error: String(e) }; }
     if (res && (res.queued || res.grabbed)) {

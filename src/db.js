@@ -158,9 +158,10 @@ export const MONITOR_STATES = ['all', 'new', 'none'];
 // and the pick helpers (aliases: s = series, ci = cv_issues) so there is one
 // definition. 'new' compares issue numbers numerically — an issue without a
 // plain number (an annual, a special) is only wanted under 'all' or by pick.
+const PLAIN_NUMBER = `ltrim(trim(ci.issue_number), '-.#') GLOB '[0-9¼½¾]*' AND ci.issue_number NOT GLOB '*[A-Za-z][A-Za-z][A-Za-z][A-Za-z]*'`; // "12 A" is one, "2026 Annual" is not
 const POLICY_WANTS = `CASE s.monitor
   WHEN 'all' THEN 1
-  WHEN 'new' THEN (s.monitor_from IS NOT NULL AND CAST(ci.issue_number AS REAL) >= CAST(s.monitor_from AS REAL))
+  WHEN 'new' THEN (s.monitor_from IS NOT NULL AND ${PLAIN_NUMBER} AND CAST(ci.issue_number AS REAL) >= CAST(s.monitor_from AS REAL))
   ELSE 0 END`;
 
 /** Does the series' monitoring policy cover this issue, owned or not? */
@@ -367,6 +368,8 @@ function migrate(db) {
   }
   if (!cols.includes('monitor_from')) db.exec('ALTER TABLE series ADD COLUMN monitor_from TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS idx_series_monitor ON series(monitor)');
+  // Renames look an issue up by its file; without this each one read the table.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_issues_file_path ON issues(file_path) WHERE file_path IS NOT NULL');
   // The monitored few among a huge catalog: with planner stats, the plain index
   // above (two or three distinct values) loses to a full series scan; this
   // partial one keeps the wanted_issues gate on an index walk.
@@ -539,6 +542,7 @@ export function setSeriesRestricted(db, id, restricted) {
 // planned as a plugin with schedule-driven issues) registers itself via
 // registerLibraryType, which pushes into this whitelist at plugin load.
 export const SERIES_TYPES = ['comic', 'manga'];
+const laneParam = (type) => `lane_${SERIES_TYPES.indexOf(type)}`; // a type's own id may hold a hyphen
 // Types whose series are SELF-DESCRIBED: the series row itself is the metadata
 // authority (title/publisher/year/cover/description) and the issue list is the
 // local `issues` table — there is no external match to make. Populated by
@@ -1057,7 +1061,7 @@ function wantedTotal(db, sql, args) {
   return n;
 }
 
-export function listWantedIssues(db, { limit = 200, offset = 0, scope = 'wanted', sort = 'series', followedOnly = false, userFollowedOnly = false, hideUnreleased = false, releasedWithinDays = 0, search = '', includeRestricted = true, userId = 0, withTotal = true } = {}) {
+export function listWantedIssues(db, { limit = 200, offset = 0, scope = 'wanted', sort = 'series', followedOnly = false, userFollowedOnly = false, hideUnreleased = false, releasedWithinDays = 0, lane = null, search = '', includeRestricted = true, userId = 0, withTotal = true } = {}) {
   // Two DISTINCT "follow" systems meet here:
   //  - the monitoring policy (series.monitor, legacy `followed`) is GLOBAL —
   //    it is what the automation lanes and the RSS/announce watchers fetch, and
@@ -1090,6 +1094,11 @@ export function listWantedIssues(db, { limit = 200, offset = 0, scope = 'wanted'
       AND date(COALESCE(ci.store_date, ci.cover_date)) <= date('now')`);
     args.recentSince = `-${Math.floor(releasedWithinDays)} days`;
   }
+  // What an automatic search may pick up, chosen before the limit: rows it has
+  // to pass over would otherwise fill the page, and those after them never get
+  // a turn. 'new' = never queued; 'retry' = that, or parked, or failed.
+  const status = "COALESCE((SELECT i.status FROM issues i WHERE i.url = 'cvissue:' || ci.comicvine_id), '')";
+  if (lane) conds.push(`${status} IN (${lane === 'retry' ? "'', 'pending', 'failed'" : "''"})`);
   if (search) { conds.push('COALESCE(cv.name, s.title) LIKE @q'); args.q = `%${search}%`; }
   // Per-series counts only when a sort needs them (one grouped pass).
   const bySeries = sort === 'most' || sort === 'fewest';
@@ -1120,7 +1129,8 @@ export function listWantedIssues(db, { limit = 200, offset = 0, scope = 'wanted'
     most: `ORDER BY COALESCE(sm.n, 0) DESC, series_title, ${num}`,
     fewest: `ORDER BY COALESCE(sm.n, 0) ASC, series_title, ${num}`,
   };
-  const order = ORDERS[sort] || ORDERS.series;
+  // Failed ones last and in no fixed order, so the same few never take every run.
+  const order = lane === 'retry' ? `ORDER BY ${status} = 'failed', random()` : ORDERS[sort] || ORDERS.series;
   // better-sqlite3 rejects unused named params: the COUNT only knows @uid
   // when the Following filter put it in the WHERE.
   const totalArgs = { ...args };
@@ -1473,14 +1483,24 @@ function searchSql(search) {
   const like = (col) => `${col} LIKE @q ESCAPE '!'`; // a typed % is a percent sign
   const own = `SELECT p.id FROM series p LEFT JOIN cv_series pcv ON pcv.comicvine_id = p.cv_id
     WHERE (${like('p.title')} OR ${like('pcv.name')} OR ${like('pcv.publisher')} OR (${guard} AND ${like('p.publisher')}))`;
+  // A series the index has not caught up with is read from its own rows, each
+  // word on its own like the index does, books inside it included.
+  const words = index ? String(search).split(/\s+/).filter(Boolean).slice(0, 12) : [];
+  const wordParams = Object.fromEntries(words.map((w, i) => [`w${i}`, `%${w.replace(/[%_!]/g, '!$&')}%`]));
+  const late = `SELECT p.id FROM series p LEFT JOIN cv_series pcv ON pcv.comicvine_id = p.cv_id
+    WHERE p.id IN (${PENDING_SQL}) ${words.map((_, i) => {
+    const has = (col) => `${col} LIKE @w${i} ESCAPE '!'`;
+    return `AND (${has('p.title')} OR ${has('pcv.name')} OR ${has('pcv.publisher')} OR (${guard} AND (${has('p.publisher')}
+      OR EXISTS (SELECT 1 FROM issues pi WHERE pi.series_id = p.id AND ${has('pi.title')}))))`;
+  }).join(' ')}`;
   return {
     sql: `AND s.id IN (${[
       // Nothing but punctuation typed: the index holds none, so read every row.
       index ? index.ids : own,
-      ...(index ? [`${own} AND p.id IN (${PENDING_SQL})`] : []),
+      ...(index ? [late] : []),
       ...(ids.size ? ['SELECT value FROM json_each(@searchIds)'] : []),
     ].join(' UNION ALL ')})`,
-    params: { ...index?.params, q: `%${String(search).replace(/[%_!]/g, '!$&')}%`, ...(ids.size ? { searchIds: JSON.stringify([...ids]) } : {}) },
+    params: { ...index?.params, ...(index ? wordParams : { q: `%${String(search).replace(/[%_!]/g, '!$&')}%` }), ...(ids.size ? { searchIds: JSON.stringify([...ids]) } : {}) },
     rank: index?.rank || null,
   };
 }
@@ -1552,7 +1572,7 @@ function chipPredicateSql(filter, { guardOuter, seriesTypeList, params }) {
   if (filter === 'empty') return 'COALESCE(file_count, 0) = 0';
   if (filter === 'unmatched') return `cv_id IS NULL AND COALESCE(${guardOuter},0) = 0`; // !matched
   if (filter === 'comics') return `${effType} NOT IN (${seriesTypeList}) OR ${effType} = 'comic'`;
-  if (SERIES_TYPES.includes(filter)) { params['lane_' + filter] = filter; return `${effType} = @lane_${filter}`; }
+  if (SERIES_TYPES.includes(filter)) { const p = laneParam(filter); params[p] = filter; return `${effType} = @${p}`; }
   return '1'; // all / unknown → everything
 }
 
@@ -1843,10 +1863,14 @@ export function collectionPage(db, { keys = [], filter = 'all', limit = null, of
     // planner probed user_follows for every row until LIMIT filled — ~3s on a
     // library the user follows nothing in. Driving from the follows set is ~3ms.
     if (filter === 'followed') return `s.id IN (SELECT series_id FROM user_follows WHERE user_id=@uid)`;
+    if (filter === 'monitored') return 'COALESCE(s.followed,0) = 1';
     if (filter === 'unmonitored') return 'COALESCE(s.followed,0) = 0';
+    if (filter === 'empty') return 's.id NOT IN (SELECT series_id FROM library_files WHERE valid=1 AND series_id IS NOT NULL)';
+    const status = { ongoing: "'Ongoing'", ended: "'Completed','Cancelled'" }[filter];
+    if (status) return `s.cv_id IN (SELECT comicvine_id FROM cv_series WHERE metron_status IN (${status}))`;
     if (filter === 'unmatched') return `s.cv_id IS NULL AND COALESCE(${guard},0) = 0`;
     if (filter === 'comics') return `${effType} NOT IN (${seriesTypeList}) OR ${effType} = 'comic'`;
-    if (SERIES_TYPES.includes(filter)) return `${effType} = @lane_${filter}`;
+    if (SERIES_TYPES.includes(filter)) return `${effType} = @${laneParam(filter)}`;
     return null; // incomplete / problems
   })();
   const fastPath = fastChipPred != null && FAST_ORDERS[sort];
@@ -2323,7 +2347,9 @@ export function withIssueDates(db, issue, cvSeriesId = null) {
   const id = Number((/^cvissue:(\d+)$/.exec(String(issue.url || '')) || [])[1]) || null;
   const ci = (id && getCvIssue(db, id))
     || (cvSeriesId && issue.issue_number != null
-      && db.prepare('SELECT * FROM cv_issues WHERE cv_series_id=? AND issue_number=?').get(cvSeriesId, String(issue.issue_number)));
+      && (db.prepare('SELECT * FROM cv_issues WHERE cv_series_id=? AND issue_number=?').get(cvSeriesId, String(issue.issue_number))
+        // The two may spell it differently: "001" and "1".
+        || listCvIssues(db, cvSeriesId).find((c) => normalizeNumber(c.issue_number) === normalizeNumber(issue.issue_number))));
   return ci ? { ...issue, cover_date: ci.cover_date, store_date: ci.store_date } : issue;
 }
 
@@ -2534,9 +2560,9 @@ export function mergeSeriesRows(db, keepId, dropId) {
     const keepNone = (keep.monitor || 'none') === 'none', dropNone = (drop.monitor || 'none') === 'none';
     const monitor = keepNone && !dropNone ? drop.monitor : (keep.monitor || (keep.followed ? 'all' : 'none'));
     const monitorFrom = monitor === 'new' ? (keepNone ? drop.monitor_from : keep.monitor_from) : null;
-    db.prepare(`UPDATE series SET followed = MAX(followed, ?), monitor = ?, monitor_from = ?, path = COALESCE(path, ?), year = COALESCE(year, ?), publisher = COALESCE(publisher, ?),
+    db.prepare(`UPDATE series SET followed = MAX(followed, ?), restricted = MAX(restricted, ?), monitor = ?, monitor_from = ?, path = COALESCE(path, ?), year = COALESCE(year, ?), publisher = COALESCE(publisher, ?),
                 url = CASE WHEN url LIKE 'cv:%' AND cv_id IS NOT NULL THEN 'cv:' || cv_id ELSE url END WHERE id=?`)
-      .run(drop.followed ? 1 : 0, monitor, monitorFrom, drop.path || null, drop.year || null, drop.publisher || null, keepId);
+      .run(drop.followed ? 1 : 0, drop.restricted ? 1 : 0, monitor, monitorFrom, drop.path || null, drop.year || null, drop.publisher || null, keepId);
   })();
   return true;
 }
@@ -2560,7 +2586,8 @@ export function setSeriesComplete(db, id, complete = 1) {
 // for 'new' ("from the latest issue onward").
 function newestIssueNumber(db, seriesId) {
   const r = db.prepare(`SELECT MAX(CAST(ci.issue_number AS REAL)) n FROM cv_issues ci
-    JOIN series s ON s.cv_id = ci.cv_series_id WHERE s.id = ?`).get(seriesId);
+    JOIN series s ON s.cv_id = ci.cv_series_id WHERE s.id = ?
+    AND ${PLAIN_NUMBER}`).get(seriesId); // not "2026 Annual"
   return r?.n == null ? null : String(r.n);
 }
 const numText = (v) => { const n = Number(v); return v != null && v !== '' && Number.isFinite(n) ? String(n) : null; };
@@ -2733,3 +2760,13 @@ export function clearIssuesForRedownload(db, ids) {
 }
 
 
+
+/** Queue wanted issues (rows of listWantedIssues). All or none: a row left
+ *  behind unqueued counts as searched, and would never get its turn. */
+export function queueWanted(db, items) {
+  return db.transaction(() => {
+    const ids = items.map((it) => ensureCvIssueRow(db, { seriesId: it.series_id, cvIssueId: it.cv_issue_id, number: it.issue_number, title: it.issue_name }));
+    queueIssues(db, ids);
+    return ids;
+  })();
+}

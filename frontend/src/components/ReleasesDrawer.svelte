@@ -56,15 +56,18 @@
 
   $effect(() => {
     if (!active) return;
+    let gone = false; // closed again before the first answer
     (async () => {
       let cur;
       try { cur = await apiGetOk('/api/releases'); } catch { cur = { running: true }; }
+      if (gone) return;
       if (!cur.running && !cur.releases) await apiPost('/api/releases/check'); // first open → run it
+      if (gone) return;
       st = cur.running || cur.releases ? cur : { running: true };
       startPolling();
     })();
     const un = subscribe('status', refreshOwnership);
-    return () => { stopPolling(); un(); };
+    return () => { gone = true; stopPolling(); un(); };
   });
 
   // Check a specific week (or the provider's default — this week — with no body).

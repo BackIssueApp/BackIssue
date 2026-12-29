@@ -4,6 +4,7 @@
 // reads as "this series, this number", with nothing unexplained in between, and
 // its tag agrees. Anything else is kept: a spare copy costs some space, a
 // deleted book is gone.
+import fs from 'node:fs/promises';
 import { getCvIssue, getCvSeries, getIssueById, fileIssueOverridesForSeries, seriesCollectionDetail } from './db.js';
 import { normalizeNumber } from './matcher.js';
 import { seriesNaming } from './cvmatch.js';
@@ -234,9 +235,20 @@ export function duplicateSets(db, seriesId) {
 
 /** The series page's data, with its counts of removable files taken from the
  *  same rules the cleanup follows. */
-export function seriesDetail(db, seriesId, userId = null) {
+export async function seriesDetail(db, seriesId, userId = null) {
   const d = seriesCollectionDetail(db, seriesId, userId);
-  if (d?.superseded) d.superseded = supersededFiles(db, seriesId).length;
-  if (d?.duplicates) d.duplicates = duplicateSets(db, seriesId).reduce((n, set) => n + set.length - 1, 0);
+  if (!d?.superseded && !d?.duplicates) return d;
+  // Only what is still on disk: a file deleted since the last scan is no copy.
+  // A share that takes its time holds up this page only, and not for long.
+  const old = d.superseded ? supersededFiles(db, seriesId) : [], sets = d.duplicates ? duplicateSets(db, seriesId) : [];
+  const paths = [...new Set([...old.flatMap((o) => [o.file, ...o.keepers]), ...sets.flat()].map((f) => f.path))];
+  const gone = new Set();
+  let late = false, next = 0, timer;
+  const look = async () => { while (!late && next < paths.length) { const p = paths[next++]; if (!await fs.stat(p).then((st) => st.isFile(), () => false)) gone.add(p); } };
+  await Promise.race([Promise.all(Array.from({ length: 8 }, look)), new Promise((r) => { timer = setTimeout(r, 2000); })]);
+  late = true; clearTimeout(timer);
+  const there = (f) => !gone.has(f.path);
+  if (d.superseded) d.superseded = old.filter(({ file, keepers }) => there(file) && keepers.some(there)).length;
+  if (d.duplicates) d.duplicates = sets.reduce((n, set) => n + Math.max(0, set.filter(there).length - 1), 0);
   return d;
 }

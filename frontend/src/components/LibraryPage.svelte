@@ -2,7 +2,7 @@
   // The Library: a poster wall of every volume (grid), or a dense table
   // (list) for power flows. Replaces the old side rail as the main '/' view.
   import { navigate, route, setQuery } from '../lib/router.svelte.js';
-  import { rail, railSelect, ops, loadCollection, loadMoreCollection, setLibrarySort, collectionJumpOffset, loadUpTo, startOp, refileSeries } from '../lib/store.svelte.js';
+  import { rail, railSelect, ops, loadCollection, loadMoreCollection, fillGap, setLibrarySort, collectionJumpOffset, loadUpTo, startOp, refileSeries } from '../lib/store.svelte.js';
   import { tick } from 'svelte';
   import { status } from '../lib/status.svelte.js';
   import { apiGet, apiPost } from '../lib/api.js';
@@ -118,6 +118,13 @@
     if (railSelect.has(s.id)) railSelect.delete(s.id); else railSelect.add(s.id);
   }
 
+  // The card's own keys: the buttons on it have theirs.
+  function cardKey(e, s) {
+    if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    open(s);
+  }
+
   async function toggleMon(s) {
     const follow = !s.followed;
     s.followed = follow ? 1 : 0; // optimistic — personal follow, not the monitor flag
@@ -207,12 +214,13 @@
   // Select/clear every series in the current view. Rows load a page at a
   // time, so this can only honestly offer what is loaded — the label says so
   // when there is more, rather than quietly selecting a subset.
-  const allLoadedSelected = $derived(rail.rows.length > 0 && rail.rows.every((r) => railSelect.has(r.id)));
+  const loadedRows = $derived(rail.rows.filter((r) => !r.gap)); // a letter jump leaves gaps
+  const allLoadedSelected = $derived(loadedRows.length > 0 && loadedRows.every((r) => railSelect.has(r.id)));
   function toggleSelectAll() {
     if (allLoadedSelected) { railSelect.clear(); return; }
-    for (const r of rail.rows) railSelect.add(r.id);
-    if (rail.total > rail.rows.length) {
-      notify(t('libraryPage.selectedLoaded', { loaded: fmt(rail.rows.length), total: fmt(rail.total) }), 'info');
+    for (const r of loadedRows) railSelect.add(r.id);
+    if (rail.total > loadedRows.length) {
+      notify(t('libraryPage.selectedLoaded', { loaded: fmt(loadedRows.length), total: fmt(rail.total) }), 'info');
     }
   }
 
@@ -355,6 +363,7 @@
     if (!rail.loaded) return;
     const c = view === 'grid' ? cols : 1;
     if (range.end >= rail.rows.length - c * 4 && rail.rows.length < rail.total) loadMoreCollection();
+    else fillGap(range.start, range.end);
   });
 
   let raf = 0;
@@ -392,6 +401,7 @@
     const y = scrollTop - listTop + viewH * 0.5;
     const row = Math.max(0, Math.floor(y / Math.max(1, stride)));
     const r = rail.rows[row * c];
+    if (r?.gap) return AZ_LETTERS.findLast((L) => (rail.buckets?.[L] ?? (L === '#' ? 0 : Infinity)) <= row * c) || '#';
     const ch = (r?.title || r?.folder || '').trimStart().charAt(0).toUpperCase();
     return /[A-Z]/.test(ch) ? ch : '#';
   });
@@ -403,7 +413,7 @@
       // trip; fall back to a one-off fetch only if the preload hasn't landed.
       const offset = letter === '#' ? 0
         : (rail.buckets?.[letter] ?? await collectionJumpOffset(letter));
-      if (offset > 0 && offset >= rail.rows.length) await loadUpTo(offset);
+      if (offset > 0) await loadUpTo(offset);
       await tick();
       measure();
       const c = view === 'grid' ? Math.max(1, cols) : 1;
@@ -528,7 +538,7 @@
       <span id="coll-bulk-count" class="libx__bulk-count">{t('common.nSelected', { count: railSelect.size })}</span>
       <button id="coll-select-all" class="libx__link" onclick={toggleSelectAll}>
         <Icon name="check-square" size={14} />
-        {allLoadedSelected ? t('common.clear') : (rail.total > rail.rows.length ? t('libraryPage.selectLoaded', { n: fmt(rail.rows.length) }) : t('libraryPage.selectAll'))}
+        {allLoadedSelected ? t('common.clear') : (rail.total > loadedRows.length ? t('libraryPage.selectLoaded', { n: fmt(loadedRows.length) }) : t('libraryPage.selectAll'))}
       </button>
       <button class="libx__link" onclick={() => bulk('follow')}><Icon name="star" fill size={14} /> {t('libraryPage.follow')}</button>
       <button class="libx__link" onclick={() => bulk('unfollow')}><Icon name="star" size={14} /> {t('libraryPage.unfollow')}</button>
@@ -600,10 +610,15 @@
       <div class="libx-grid">
         {#if range.padTop > 0}<div class="libx-grid__pad" style="height:{range.padTop}px"></div>{/if}
         {#each rail.rows.slice(range.start, range.end) as s (s.id)}
+          {#if s.gap}
+          <div class="libx-card is-gap" aria-hidden="true">
+            <div class="libx-card__art"></div><div class="libx-card__title">&nbsp;</div><div class="libx-card__meta"><span class="libx-card__count">&nbsp;</span></div>
+          </div>
+          {:else}
           <div class="libx-card" class:is-selected={rail.selecting && railSelect.has(s.id)}
             use:contextMenu={() => seriesMenuItems(s)}
             onpointerenter={() => { hovered = s.id; }} onpointerleave={() => { if (hovered === s.id) hovered = null; }}
-            onclick={() => open(s)} role="button" tabindex="0" onkeydown={(e) => { if (e.key === 'Enter') open(s); }}>
+            onclick={() => open(s)} role="button" tabindex="0" onkeydown={(e) => cardKey(e, s)}>
             <div class="libx-card__art" class:is-unmatched={!s.matched}>
               <Cover coverUrl={s.matched ? s.cover_url : null} title={s.matched ? s.title : (s.folder || '?')} />
               {#if rail.selecting}<span class="libx-card__check" class:is-on={railSelect.has(s.id)}>{#if railSelect.has(s.id)}<Icon name="check" size={14} />{/if}</span>{/if}
@@ -630,6 +645,7 @@
               <div class="libx-card__meta">{#if s.files}<span class="libx-card__count">{t('common.nFiles', { count: s.files })}</span>{/if}</div>
             {/if}
           </div>
+          {/if}
         {/each}
         {#if range.padBottom > 0}<div class="libx-grid__pad" style="height:{range.padBottom}px"></div>{/if}
       </div>
@@ -641,10 +657,13 @@
         </div>
         {#if range.padTop > 0}<div style="height:{range.padTop}px"></div>{/if}
         {#each rail.rows.slice(range.start, range.end) as s (s.id)}
+          {#if s.gap}
+          <div class="libx-row is-gap" aria-hidden="true" style="height:{stride}px;box-sizing:border-box"></div>
+          {:else}
           <div class="libx-row" class:is-selected={rail.selecting && railSelect.has(s.id)}
             use:contextMenu={() => seriesMenuItems(s)}
             onpointerenter={() => { hovered = s.id; }} onpointerleave={() => { if (hovered === s.id) hovered = null; }}
-            onclick={() => open(s)} role="button" tabindex="0" onkeydown={(e) => { if (e.key === 'Enter') open(s); }}>
+            onclick={() => open(s)} role="button" tabindex="0" onkeydown={(e) => cardKey(e, s)}>
             <Cover coverUrl={s.matched ? s.cover_url : null} title={s.matched ? s.title : (s.folder || t('libraryPage.unidentified'))} />
             <div class="libx-row__main">
               <div class="libx-row__title" class:is-unmatched={!s.matched}>{s.matched ? s.title : (s.folder || t('libraryPage.unidentified'))}{#if s.matched && s.year}<span class="libx-row__year"> ({s.year})</span>{/if}</div>
@@ -683,6 +702,7 @@
               ><Icon name="more-horizontal" size={16} /></button>
             {/if}
           </div>
+          {/if}
         {/each}
         {#if range.padBottom > 0}<div style="height:{range.padBottom}px"></div>{/if}
       </div>

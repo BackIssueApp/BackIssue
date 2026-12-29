@@ -56,6 +56,23 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
   PDF page with drawings over it, is left as it is. A "%" in an EPUB file name no longer stops it.
 - A downloaded archive that would unpack to an enormous size is refused instead of using up the
   server's memory.
+- **Automatic searches reach every missing issue.** A long list of issues that were queued or had
+  failed could keep the ones after it from ever being searched. Recent issues that failed get another
+  turn, and those not tried yet come first.
+- "New issues only" no longer wants annuals and specials that have no number.
+- Schedules for 29 February run, and a task whose start could not be saved is tried again.
+- **Large libraries load faster.** The filters for monitored, ongoing, ended and empty series are
+  quicker, statistics no longer hold up other pages, and a letter jump loads only the part you jump to.
+- The filters for a library type show every series, not only the first 200.
+- When a page of the library fails to load, the app waits a little before it asks again.
+- Search finds a series under its new name right after a rename.
+- Results of a slow search no longer appear under another issue you opened meanwhile.
+- API keys, the source order and similar settings can be cleared.
+- Restarting from Settings closes plugins and the database properly.
+- The browser image follows PUID, PGID and UMASK once PUID is set.
+- Enter on a button inside a library card no longer opens the series, and the space bar opens a card.
+- If a translation can't be loaded, the app opens in English instead of staying empty.
+- "Remove duplicates" no longer counts files that are already gone from disk.
 
 ## [0.9.51] — 2026-12-28
 

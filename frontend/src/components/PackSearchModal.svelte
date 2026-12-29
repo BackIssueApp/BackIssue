@@ -3,28 +3,33 @@
   import { detail, seriesTitle } from '../lib/store.svelte.js';
   import { apiPost } from '../lib/api.js';
   import { t } from '../lib/i18n.svelte.js';
+  import { latestGuard } from '../lib/util.js';
 
-  const m = $state({ title: '', query: '', results: null, errors: [], note: '', searching: false });
+  const m = $state({ seriesId: null, title: '', query: '', results: null, errors: [], note: '', searching: false });
 
   export function openPackSearch() {
     if (!detail.series) return;
+    m.seriesId = detail.series.id;
     m.title = t('packSearchModal.title', { series: seriesTitle(detail.series) });
     m.query = '';
     m.results = null; m.errors = []; m.note = '';
     openModal('packs');
-    doSearch({ seriesId: detail.series.id }); // seeded with the series' names + aliases
+    doSearch({ seriesId: m.seriesId }); // seeded with the series' names + aliases
   }
 
   export function runPackSearch() {
     const q = m.query.trim();
-    doSearch({ seriesId: detail.series?.id, query: q || undefined });
+    doSearch({ seriesId: m.seriesId, query: q || undefined });
   }
 
+  const searchSeq = latestGuard(); // a slow earlier search must not fill the list
   async function doSearch(body) {
+    const isLatest = searchSeq();
     m.searching = true; m.note = t('packSearchModal.searching'); m.results = null; m.errors = [];
     let data;
     try { data = await apiPost('/api/packs/search', body); }
-    catch (e) { m.searching = false; m.note = String(e); return; }
+    catch (e) { if (isLatest()) { m.searching = false; m.note = String(e); } return; }
+    if (!isLatest()) return;
     m.searching = false;
     m.errors = data.errors || [];
     if (!data.sources || !data.sources.length) { m.note = t('packSearchModal.noSources'); m.results = []; return; }
@@ -47,7 +52,7 @@
   async function grab(r) {
     r._busy = true;
     let res;
-    try { res = await apiPost('/api/packs/grab', { result: r, seriesId: detail.series?.id }); }
+    try { res = await apiPost('/api/packs/grab', { result: r, seriesId: m.seriesId }); }
     catch (e) { res = { error: String(e) }; }
     if (res && res.grabbed) {
       closeModal('packs');

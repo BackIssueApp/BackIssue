@@ -885,7 +885,9 @@ test('mergeSeriesRows folds a second row for the same volume into the folder-bac
   linkLibraryFile(db, p, drop, null);
   linkFileCvIssue(db, p, 5001);
   db.prepare('INSERT INTO user_follows (user_id, series_id) VALUES (7, ?)').run(drop);
+  db.prepare('UPDATE series SET restricted=1 WHERE id=?').run(drop);
   assert.equal(mergeSeriesRows(db, keep, drop), true);
+  assert.equal(db.prepare('SELECT restricted FROM series WHERE id=?').get(keep).restricted, 1); // what was hidden stays hidden
   assert.equal(getSeriesById(db, drop), undefined, 'the twin row is gone');
   assert.equal(getLibraryFile(db, p).series_id, keep, 'its file now belongs to the keeper');
   assert.equal(db.prepare('SELECT COUNT(*) n FROM user_follows WHERE series_id=? AND user_id=7').get(keep).n, 1, 'the follow moved');

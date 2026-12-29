@@ -34,7 +34,7 @@ export const SETTING_FIELDS = {
   // Libraries can override per-library (libraries.tag_placement).
   tagPlacement:        { type: 'enum', values: ['embed', 'sidecar'] },
   comictaggerPath:     { type: 'string' }, // legacy (ComicTagger removed); tolerated so old settings.json loads
-  comicvineKeys:       { type: 'string' },
+  comicvineKeys:       { type: 'string', allowEmpty: true },
   cvBaseUrl:           { type: 'string', allowEmpty: true },
   // Where metadata comes from: the hosted BackIssue metadata service (zero
   // setup, cached + enriched) or ComicVine directly with the user's own key.
@@ -69,7 +69,7 @@ export const SETTING_FIELDS = {
   // notifyWebhookUrl/notifyWebhookEvents moved to the notifications hub plugin,
   // which registers the SAME keys — existing saved values carry over untouched
   // (and survive on disk while the plugin is absent, per saveSettings' merge).
-  releaseProviderUrl:  { type: 'string' },
+  releaseProviderUrl:  { type: 'string', allowEmpty: true },
   releaseCheckCron:    { type: 'string', allowEmpty: true },
   releaseCheckEnabled: { type: 'bool' },
   updatesCheckCron:    { type: 'string', allowEmpty: true },
@@ -105,14 +105,14 @@ export const SETTING_FIELDS = {
   updatePages:         { type: 'int', min: 1, max: 100 },
   libraryDir:          { type: 'string' }, // legacy: seeds rootFolders (see loadSettings)
   libraryConcurrency:  { type: 'int', min: 1, max: 32 },
-  rootFolders:         { type: 'string' },
+  rootFolders:         { type: 'string', allowEmpty: true },
   folderPattern:       { type: 'string', allowEmpty: true }, // library org (blank = default)
   filePattern:         { type: 'string', allowEmpty: true },
   renameDownloads:     { type: 'bool' }, // off = downloads keep the source's filename
   convertToCbz:        { type: 'bool' }, // one-image-per-page PDF/EPUB downloads become CBZ
   onboardingDone:      { type: 'bool' },
   // Download sources
-  sourcePriority:          { type: 'string' },
+  sourcePriority:          { type: 'string', allowEmpty: true },
   usenetEnabled:           { type: 'bool' },
   newznabIndexers:         { type: 'string', allowEmpty: true },
   nzbClient:               { type: 'enum', values: ['sabnzbd', 'nzbget'] },
@@ -232,10 +232,10 @@ export function applySettings(input) {
 }
 
 export function loadSettings() {
-  let raw = null;
+  let raw = null, saved = {};
   try { raw = fs.readFileSync(FILE, 'utf8'); } catch { /* first run: no file yet */ }
   if (raw != null) {
-    try { applySettings(JSON.parse(raw)); } catch (e) {
+    try { saved = JSON.parse(raw) || {}; applySettings(saved); } catch (e) {
       // Unreadable (a hand-edit typo, a torn write from an older version).
       // Starting on defaults is the only way to boot, and the next save will
       // replace the file — so keep the original beside it first and say so.
@@ -245,8 +245,9 @@ export function loadSettings() {
     }
   }
   // The 'Library folder' setting was folded into 'Root folders'. Seed it from
-  // the old value so existing libraries keep organizing correctly.
-  if (!config.rootFolders && config.libraryDir) config.rootFolders = config.libraryDir;
+  // the old value so existing libraries keep organizing correctly; one that was
+  // emptied since stays empty.
+  if (!config.rootFolders && config.libraryDir && !Object.hasOwn(saved, 'rootFolders')) config.rootFolders = config.libraryDir;
   // Schedules moved from every-N-hours cadences to cron patterns + an enabled
   // toggle. Convert any configured legacy cadence once (best effort): the hours
   // value becomes the pattern and the task comes over enabled.

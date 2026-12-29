@@ -105,7 +105,15 @@ async function pullPluginMessages(lang) {
 /** Load and activate a language. Unknown codes fall back to English. */
 export async function setLanguage(code) {
   const lang = core.matchLanguage(code) || core.FALLBACK;
-  core.activate(lang, await loadCatalog(lang));
+  let catalog;
+  try { catalog = await loadCatalog(lang); }
+  catch (e) {
+    // The files of this language did not arrive (an update replaced them, or the
+    // connection dropped). The app in English beats an empty page.
+    console.warn(`could not load the "${lang}" translation, using English`, e);
+    return setLanguage(core.FALLBACK);
+  }
+  core.activate(lang, catalog);
   if (typeof document !== 'undefined') document.documentElement.lang = lang;
   await pullPluginMessages(lang);
   return lang;

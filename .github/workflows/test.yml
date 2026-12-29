@@ -22,4 +22,5 @@ jobs:
       # Drop the committed lockfile first: generated on Windows, it omits this
       # platform's native bundler binding (npm/cli#4828) — same as the Dockerfile.
       - run: rm -f frontend/package-lock.json && npm install --prefix frontend && npm run build --prefix frontend
+      - run: npm run test:ui
       - run: npm test
