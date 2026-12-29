@@ -8,6 +8,11 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 
 ## [Unreleased]
 
+### Changed
+
+- **The Docker images now run on Node.js 26**, the current long-term version. Nothing to do on your side.
+  Running from source still works with Node.js 22, from 22.19 on.
+
 ## [0.9.52] — 2026-12-29
 
 ### Fixed

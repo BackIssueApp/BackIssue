@@ -11,7 +11,7 @@
 # build) so pulls and updates are cheap.
 
 # ---- build: production deps + web UI (needs the full image's compilers) ----
-FROM node:22-bookworm AS build
+FROM node:26-bookworm AS build
 WORKDIR /app
 
 # Runtime deps only. --omit=optional drops patchright (browser automation) —
@@ -34,7 +34,7 @@ COPY frontend ./frontend
 RUN npm --prefix frontend run build
 
 # ---- runtime: slim image, only what the server needs at run time ----
-FROM node:22-bookworm-slim AS runtime
+FROM node:26-bookworm-slim AS runtime
 
 # gosu lets the entrypoint drop from root to PUID:PGID (Unraid/LinuxServer).
 # tini is PID 1 so the app is not: the kernel ignores a SIGKILL that a
