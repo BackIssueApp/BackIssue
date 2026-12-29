@@ -1832,8 +1832,9 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     let hit = mobileListCache.get(key);
     if (!hit || hit.version !== version) {
       hit = { version, body: await mobileList({ ...opts, excludeSelfDescribed: true }) };
-      // Bounded by size: one reply of a very large library can be 100 MB.
+      // Bounded by number and by size: one reply of a very large library can be 100 MB.
       mobileListCache.delete(key);
+      if (mobileListCache.size >= 50) mobileListCache.delete(mobileListCache.keys().next().value);
       let room = 48 * 1024 * 1024 - hit.body.length;
       for (const [k, v] of [...mobileListCache].reverse()) if ((room -= v.body.length) < 0) mobileListCache.delete(k);
       if (hit.body.length <= 48 * 1024 * 1024) mobileListCache.set(key, hit);

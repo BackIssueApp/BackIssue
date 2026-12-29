@@ -132,6 +132,11 @@ test('"new issues only" reads a number with a space around it', () => {
   assert.equal(policyWants(db, id, 5), true);
   db.prepare("UPDATE cv_issues SET issue_number='12 A' WHERE comicvine_id=5").run();
   assert.equal(policyWants(db, id, 5), true);
+  db.prepare("UPDATE cv_issues SET issue_number='#12' WHERE comicvine_id=5").run();
+  setMonitor(db, id, 'new', { from: 12 });
+  assert.equal(policyWants(db, id, 5), true);
+  setMonitor(db, id, 'new', { from: 13 });
+  assert.equal(policyWants(db, id, 5), false);
   setMonitor(db, id, 'new', { from: 0 });
   for (const n of ['#12', '¾', '½']) {
     db.prepare('UPDATE cv_issues SET issue_number=? WHERE comicvine_id=5').run(n);

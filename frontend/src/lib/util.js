@@ -270,3 +270,10 @@ export function highlightHtml(text, q, cls = '') {
   }
   return out + escapeHtml(raw.slice(last));
 }
+
+/** The highest issue number among these, leaving out what is only a special
+ *  with a year in front ("2026 Annual"), as the server does. */
+export function newestNumber(numbers) {
+  return Math.max(0, ...numbers.filter((n) => !/[a-z]{4}/i.test(String(n ?? '')))
+    .map((n) => parseFloat(String(n ?? '').trim().replace(/^#(?=\S)/, ''))).filter(Number.isFinite));
+}

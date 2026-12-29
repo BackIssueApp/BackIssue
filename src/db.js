@@ -159,9 +159,10 @@ export const MONITOR_STATES = ['all', 'new', 'none'];
 // definition. 'new' compares issue numbers numerically — an issue without a
 // plain number (an annual, a special) is only wanted under 'all' or by pick.
 const PLAIN_NUMBER = `ltrim(trim(ci.issue_number), '-.#') GLOB '[0-9¼½¾]*' AND ci.issue_number NOT GLOB '*[A-Za-z][A-Za-z][A-Za-z][A-Za-z]*'`; // "12 A" is one, "2026 Annual" is not
+const NUMBER_VALUE = "CAST(ltrim(trim(ci.issue_number), '#') AS REAL)"; // "#12" is 12
 const POLICY_WANTS = `CASE s.monitor
   WHEN 'all' THEN 1
-  WHEN 'new' THEN (s.monitor_from IS NOT NULL AND ${PLAIN_NUMBER} AND CAST(ci.issue_number AS REAL) >= CAST(s.monitor_from AS REAL))
+  WHEN 'new' THEN (s.monitor_from IS NOT NULL AND ${PLAIN_NUMBER} AND ${NUMBER_VALUE} >= CAST(s.monitor_from AS REAL))
   ELSE 0 END`;
 
 /** Does the series' monitoring policy cover this issue, owned or not? */
@@ -2585,7 +2586,7 @@ export function setSeriesComplete(db, id, complete = 1) {
 // Newest issue number ComicVine knows for the series — the default watermark
 // for 'new' ("from the latest issue onward").
 function newestIssueNumber(db, seriesId) {
-  const r = db.prepare(`SELECT MAX(CAST(ci.issue_number AS REAL)) n FROM cv_issues ci
+  const r = db.prepare(`SELECT MAX(${NUMBER_VALUE}) n FROM cv_issues ci
     JOIN series s ON s.cv_id = ci.cv_series_id WHERE s.id = ?
     AND ${PLAIN_NUMBER}`).get(seriesId); // not "2026 Annual"
   return r?.n == null ? null : String(r.n);

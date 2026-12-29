@@ -6,7 +6,7 @@
   import { isTrusted, can } from '../lib/auth.svelte.js';
   import { apiGet, apiPost } from '../lib/api.js';
   import { notify } from '../lib/toasts.svelte.js';
-  import { fmt, humanBytes, issueMatchesFilter, windowRange, fmtDay, measureGrid, safeUrl } from '../lib/util.js';
+  import { fmt, humanBytes, issueMatchesFilter, newestNumber, windowRange, fmtDay, measureGrid, safeUrl } from '../lib/util.js';
   import { metaValue } from '../lib/metaValues.js';
 
   // List-view file columns come from the issue's best readable copy.
@@ -334,7 +334,7 @@
     if (!s) return;
     let from = null;
     if (monitor === 'new') {
-      const newest = Math.max(0, ...issues.map((i) => parseFloat(i.number)).filter(Number.isFinite));
+      const newest = newestNumber(issues.map((i) => i.number));
       const v = await inputDialog({
         title: t('seriesDetail.monitorNewTitle'),
         message: t('seriesDetail.monitorNewMessage'),

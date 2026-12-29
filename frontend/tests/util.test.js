@@ -7,6 +7,7 @@ import {
   parseCvVolumeRef, parseIndexerString, serializeIndexers,
   rankCvResults, issueMatchesFilter, sanitizeHtml, stripTags,
   weekOfYear, shiftWeek, windowRange, offsetWindow,
+  newestNumber,
 } from '../src/lib/util.js';
 import { filterIssues, groupBySeries, roleTally, roleTokens, runsOf, yearSpan } from '../src/lib/featuring.js';
 import { arcModel, arcTicks, arcStatus, pickResume } from '../src/lib/arcs.js';
@@ -447,4 +448,9 @@ describe('featuring results', () => {
   test('a year span needs at least one dated issue', () => {
     expect(yearSpan([{ cover_date: null }])).toBe('');
   });
+});
+
+test('the newest issue number is not the year of an annual', () => {
+  expect(newestNumber(['1', '#12', '12.5', '2026 Annual', '# 40', null, 'Special'])).toBe(12.5);
+  expect(newestNumber([])).toBe(0);
 });
