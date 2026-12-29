@@ -34,6 +34,13 @@ export function fileIssueKeys(f, naming = {}) {
   return keys;
 }
 
+// One chapter ("c003", "Ch. 12"), not a volume or a volume with its chapters.
+function isChapterFile(name, naming) {
+  const text = withoutChapterRanges(withoutSeriesTitle(name, naming.titles) ?? name);
+  return /(?<![A-Za-z0-9])(?:c|ch|chapter)\.?\s*#?\s*\d+(?:\.\d+)?(?![A-Za-z0-9])/i.test(text)
+    || /^[\s_–—-]*\d+(?:\.\d+)?[\s_–—-]+v(?:ol(?:ume)?)?\.?\s*\d+/i.test(text); // "030 Vol. 01"
+}
+
 // What reading a number out of a series' filenames needs to know: the names
 // the series goes by (`names` are its own, `titles` adds the alternative ones),
 // and whether its files are volumes.
@@ -55,10 +62,12 @@ export function linkFilesToCv(db, seriesId, cvSeriesId) {
 const linkTxs = new WeakMap();
 function linkFilesToCvBody(db, seriesId, cvSeriesId) {
   const byNum = new Map();
+  const chapters = new Set(); // issues the catalog itself calls chapters
   const ids = new Set();
-  const cvRows = db.prepare('SELECT comicvine_id, issue_number FROM cv_issues WHERE cv_series_id=? ORDER BY CAST(issue_number AS REAL), issue_number').all(cvSeriesId);
+  const cvRows = db.prepare('SELECT comicvine_id, issue_number, name FROM cv_issues WHERE cv_series_id=? ORDER BY CAST(issue_number AS REAL), issue_number').all(cvSeriesId);
   for (const ci of cvRows) {
     ids.add(ci.comicvine_id);
+    if (/^\s*ch(?:apter)?\b|\bch(?:apter)?\.?\s*#?\d/i.test(ci.name || '')) chapters.add(ci.comicvine_id);
     const k = normalizeNumber(ci.issue_number);
     if (k && !byNum.has(k)) byNum.set(k, ci.comicvine_id);
   }
@@ -73,7 +82,10 @@ function linkFilesToCvBody(db, seriesId, cvSeriesId) {
   for (const f of files) {
     let cvId = overrides.get(f.path) ?? null;
     if (cvId && !ids.has(cvId)) cvId = null;
+    const byHand = !!cvId;
     if (!cvId) for (const k of fileIssueKeys(f, naming)) { cvId = byNum.get(k) ?? null; if (cvId) break; }
+    // Manga is collected by volume: chapter 3 on its own is not volume 3.
+    if (cvId && !byHand && naming.manga && !chapters.has(cvId) && isChapterFile(f.name, naming)) cvId = null;
     if ((f.cv_issue_id ?? null) !== cvId) linkFileCvIssue(db, f.path, cvId); // skip no-op rewrites
     if (cvId) linked++;
   }

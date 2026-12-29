@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import config from './config.js';
 import { poolWithResource } from './pool.js';
-import { convertCbrToCbz, verifyArchive, readArchiveInfo, sniffFormat, repackRarAsZip, sidecarPath, unwrapNestedArchive } from './archive.js';
+import { convertCbrToCbz, verifyArchive, readArchiveInfo, sniffFormat, repackRarAsZip, sidecarPath, unwrapNestedArchive, holdsPagesOf } from './archive.js';
 import { removeSupersededFiles, removeExtraCopies, indexLibrary } from './library.js';
 import { walkFiles } from './sources/usenet.js';
 import { pruneLibraryFiles, librarySnapshot, SELF_DESCRIBED_TYPES, ensureCvIssueRow } from './db.js';
@@ -13,7 +13,7 @@ import { libraryStats } from './db.js';
 import { linkFilesToCv, refreshCvVolume, relinkMatchedSeries } from './cvmatch.js';
 import { tagFileFromCv } from './metatagger.js';
 import { fileStemFromPattern } from './naming.js';
-import { deleteLibraryFile, getLibraryFile } from './db.js';
+import { deleteLibraryFile, moveLibraryFile, getFileIssueOverride } from './db.js';
 import { COMIC_RE } from './scanner.js';
 import { logWarn } from './logstore.js';
 
@@ -57,36 +57,56 @@ export async function tagAllUntagged(db, client, onProgress = () => {}) {
   return { total: files.length, tagged, problems, ...(rateLimited ? { rateLimited } : {}) };
 }
 
+// What tells whether a path still holds the same file; null for a link, which
+// may lead to the very file it is compared with.
+async function whichFile(p) {
+  const st = await fs.lstat(p, { bigint: true });
+  return st.isFile() ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}` : null;
+}
+
 // Convert every valid .cbr in the library to .cbz (re-pointing the index row).
 export async function convertAllCbr(db, onProgress = () => {}) {
   const files = db.prepare("SELECT path FROM library_files WHERE valid=1 AND LOWER(name) LIKE '%.cbr'").all().map((r) => r.path);
-  let done = 0, converted = 0, deduped = 0, failed = 0;
+  let done = 0, converted = 0, deduped = 0, kept = 0, failed = 0;
   await eachFile(files, async (p) => {
     const target = p.replace(/\.cbr$/i, '.cbz');
     try {
       if (existsSync(target)) {
-        // A .cbz already exists for this comic. If it's a valid copy, the .cbr is
-        // redundant — delete it. (Never drop the .cbr if the existing .cbz is bad.)
-        const info = await readArchiveInfo(target);
-        if (!info.ok) { failed++; console.warn('convert cbr: existing .cbz is unreadable, kept .cbr', p); }
+        // A .cbz of that name is there already. The .cbr is redundant only when
+        // the .cbz is whole and holds every one of its pages; two different
+        // comics can share a name.
+        const was = [await whichFile(p), await whichFile(target)];
+        const check = was.includes(null) ? null : await verifyArchive(target);
+        const hand = [getFileIssueOverride(db, p), getFileIssueOverride(db, target)];
+        if (was.includes(null)) { kept++; logWarn(`Convert CBR: ${path.basename(target)} and the .cbr are not two separate files, so nothing was removed`, 'tools'); }
+        else if (hand[0] && hand[1] && hand[0] !== hand[1]) { kept++; logWarn(`Convert CBR: ${path.basename(target)} and the .cbr were assigned to different issues by hand, so both files were kept`, 'tools'); }
+        else if (check.skipped) { kept++; logWarn(`Convert CBR: ${path.basename(target)} is too large to check, so both files were kept`, 'tools'); }
+        else if (!check.ok) { failed++; console.warn('convert cbr: existing .cbz is unreadable, kept .cbr', p); }
+        else if (!await holdsPagesOf(target, p)) { kept++; logWarn(`Convert CBR: ${path.basename(target)} already exists with other pages, so both files were kept`, 'tools'); }
         else {
-          await fs.unlink(p).catch(() => {});
-          if (getLibraryFile(db, target)) deleteLibraryFile(db, p); // .cbz already indexed → drop the .cbr row
-          else db.prepare('UPDATE library_files SET path=?, name=?, has_metadata=?, page_count=?, valid=1 WHERE path=?')
-            .run(target, path.basename(target), info.hasComicInfo ? 1 : 0, info.pageCount ?? null, p); // move the row onto the .cbz
+          const info = await readArchiveInfo(target);
+          // Moved or replaced by another job meanwhile: nothing above counts.
+          if (!info.ok || await whichFile(p) !== was[0] || await whichFile(target) !== was[1]) throw new Error('the files changed while they were compared');
+          // The same goes for an assignment made by hand while they were compared.
+          const now = [getFileIssueOverride(db, p), getFileIssueOverride(db, target)];
+          if (now[0] !== hand[0] || now[1] !== hand[1]) throw new Error('the files changed while they were compared');
+          await fs.unlink(p);
+          moveLibraryFile(db, p, target, { keep: true });
+          db.prepare('UPDATE library_files SET has_metadata=?, page_count=?, valid=1 WHERE path=?').run(info.hasComicInfo ? 1 : 0, info.pageCount ?? null, target);
           deduped++;
         }
       } else {
         const { cbzPath } = await convertCbrToCbz(p);
         const info = await readArchiveInfo(cbzPath);
-        db.prepare('UPDATE library_files SET path=?, name=?, has_metadata=?, page_count=?, valid=? WHERE path=?')
-          .run(cbzPath, path.basename(cbzPath), info.hasComicInfo ? 1 : 0, info.pageCount ?? null, info.ok ? 1 : 0, p);
+        moveLibraryFile(db, p, cbzPath);
+        db.prepare('UPDATE library_files SET has_metadata=?, page_count=?, valid=? WHERE path=?')
+          .run(info.hasComicInfo ? 1 : 0, info.pageCount ?? null, info.ok ? 1 : 0, cbzPath);
         converted++;
       }
     } catch (e) { failed++; console.warn('convert cbr failed', p, e?.message || e); }
     onProgress({ done: ++done, total: files.length, message: `${converted} converted` });
   });
-  return { total: files.length, converted, deduped, failed };
+  return { total: files.length, converted, deduped, failed, ...(kept ? { kept } : {}) };
 }
 
 /** Comics whose archive holds another archive instead of pages — the "cbz with
@@ -302,8 +322,7 @@ export async function renameAllFiles(db, onProgress = () => {}) {
         // The sidecar metadata file (same basename, .xml) renames in step.
         const side = sidecarPath(r.path);
         if (side !== r.path) await fs.rename(side, sidecarPath(target)).catch(() => {});
-        db.prepare('UPDATE library_files SET path=?, name=? WHERE path=?').run(target, path.basename(target), r.path);
-        db.prepare('UPDATE issues SET file_path=? WHERE file_path=?').run(target, r.path);
+        moveLibraryFile(db, r.path, target);
         renamed++;
       } catch (e) { collisions++; console.warn('rename failed', r.path, e?.message || e); }
     }

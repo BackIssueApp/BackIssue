@@ -6,7 +6,7 @@ import { PDFDocument } from 'pdf-lib';
 import { pdfToCbz, epubToCbz, isEpub } from './cbzconvert.js';
 import config from './config.js';
 import fsp from 'node:fs/promises';
-import { getLibraryFile, upsertLibraryFile, linkLibraryFile, deleteLibraryFile, claimNextQueued, setIssueStatus, getSeriesById, getCvSeries, listIssues, recordGrab, recordImport, seriesSearchNames, withIssueDates } from './db.js';
+import { getLibraryFile, upsertLibraryFile, linkLibraryFile, deleteLibraryFile, claimNextQueued, setIssueStatus, getSeriesById, getCvSeries, listIssues, recordGrab, recordImport, seriesSearchNames, withIssueDates, moveLibraryFile } from './db.js';
 import { detectEdition } from './editions.js';
 import { fileStemFromPattern } from './naming.js';
 import { resolveSeriesDir } from './paths.js';
@@ -340,9 +340,7 @@ async function takeCleanName(db, result) {
     await moveToFreeName(from, to);
     if (hasSide) await fsp.rename(side, sidecarPath(to)).catch(() => {});
     result.path = to;
-    db.prepare('DELETE FROM library_files WHERE path=?').run(to); // a stale row: the file was gone
-    db.prepare('UPDATE library_files SET path=?, name=? WHERE path=?').run(to, path.basename(to), from);
-    db.prepare('UPDATE issues SET file_path=? WHERE file_path=?').run(to, from);
+    moveLibraryFile(db, from, to);
   } catch (e) { console.warn('rename to clean name failed', from, e?.message || e); }
   finally { release(); }
 }

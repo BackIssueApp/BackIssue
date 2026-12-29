@@ -38,6 +38,8 @@ export async function rarInfo(data) {
 }
 /** Every file entry's name, as stored in the archive (nothing is unpacked). */
 export const rarList = async (data) => (await open(data)).headers.map((h) => h.name);
+/** Name, checksum and size of every file entry (nothing is unpacked). */
+export const rarSums = async (data) => (await open(data)).headers.map((h) => ({ name: h.name, crc: h.crc, size: h.unpSize }));
 /** [name, bytes] for the named entries, or every file entry when `files` is null. */
 export const rarExtract = async (data, files) => [...unpack(await open(data), data.byteLength, files)];
 /** How many entries unpack. */

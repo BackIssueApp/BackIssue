@@ -222,5 +222,7 @@
   "srvPackNoComicsInDownload": "no se encontraron archivos de cómic en la descarga terminada",
   "srvPackRestKept": "no se importó todo, así que se conservó la descarga: {detail}",
   "srvCorruptArchive": "archivo comprimido dañado: {detail}",
-  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Esta dirección de correo ya pertenece a una cuenta que inicia sesión de otra forma. Inicia sesión una vez de esa forma y vuelve a intentarlo."
+  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Esta dirección de correo ya pertenece a una cuenta que inicia sesión de otra forma. Inicia sesión una vez de esa forma y vuelve a intentarlo.",
+  "srvDiskFull": "el disco no aceptó más datos",
+  "srvLibraryFolderEmptied": "no se encontraron cómics donde antes los había, ¿está montada la unidad?: {detail}"
 }

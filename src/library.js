@@ -65,6 +65,9 @@ async function keepSpare(side) {
     catch (e) { if (e?.code !== 'EEXIST' || n > 99) throw e; }
   }
 }
+// A file that can't be opened and was written a moment ago may still be in the
+// making, or be mended by the next read: without its date it is read again.
+const keepLooking = (info, mtime) => !info.ok && Date.now() - mtime < 120_000;
 const onDisk = (p) => fs.stat(p).then((st) => st.isFile(), () => false);
 
 // One-shot cleanup: delete invalid files that are already superseded by a valid
@@ -119,12 +122,17 @@ export async function removeExtraCopies(db, seriesId, { dryRun = false } = {}) {
 // the prune keeps them, rather than dropping the subtree and re-wanting it.
 function keepUnreadable(db, seen, dirs = []) {
   if (!dirs.length) return;
-  const under = db.prepare('SELECT path FROM library_files WHERE substr(path, 1, ?) = ?');
+  const under = db.prepare('SELECT path FROM library_files WHERE substr(path, 1, length(@p)) = @p');
   for (const d of dirs) {
-    const prefix = d.replace(/[\\/]+$/, '') + path.sep;
-    for (const r of under.all(prefix.length, prefix)) seen.add(r.path);
+    const prefix = path.join(d, path.sep); // spelled as the walk spells its files
+    for (const r of under.all({ p: prefix })) seen.add(r.path);
   }
   console.warn(`Library scan: could not read ${dirs.length} folder(s), their files were kept: ${dirs.slice(0, 5).join(', ')}${dirs.length > 5 ? ', …' : ''}`);
+}
+
+function comicsUnder(db, dir) {
+  const prefix = path.join(dir, path.sep);
+  return db.prepare('SELECT name FROM library_files WHERE substr(path, 1, length(@p)) = @p').all({ p: prefix }).some((r) => COMIC_RE.test(r.name));
 }
 
 // Walk the library, read each new/changed file's metadata + health into
@@ -139,6 +147,11 @@ export async function indexLibrary({ db, dir, deep = false, onProgress = () => {
   if (!dirOk) return { total: 0, error: `folder not found: ${dir}` };
   const since = librarySnapshot(db);
   const files = await findComicFiles(dir);
+  // A folder that held comics and now holds none at all is far more often a
+  // drive that did not mount than a library someone emptied.
+  if (!files.length && comicsUnder(db, dir)) {
+    return { total: 0, error: `no comics found where there were some before, is the drive mounted: ${dir}` };
+  }
   const seen = collect ?? new Set();
   const memo = new Map(); // series/issue lookups shared by this scan's files
   const touched = new Set(); // series whose files this scan added, changed or linked
@@ -184,7 +197,7 @@ export async function indexLibrary({ db, dir, deep = false, onProgress = () => {
       }
       const ci = info.comicInfo || {};
       upsertLibraryFile(db, {
-        path: f.path, dir: f.dir, name: f.name, size, mtime,
+        path: f.path, dir: f.dir, name: f.name, size, mtime: keepLooking(info, mtime) ? 0 : mtime,
         page_count: info.pageCount ?? null, has_metadata: info.hasComicInfo ? 1 : 0,
         ci_series: ci.series || null, ci_number: ci.number || null, ci_volume: ci.volume || null, ci_title: ci.title || null,
         valid, error, verified,
@@ -239,7 +252,7 @@ export async function indexFolderForSeries({ db, dir, seriesId, cvId = null, dee
         if (deep && info.ok) { const v = await verifyArchive(f.path); valid = v.ok ? 1 : 0; if (!v.ok) error = v.error; verified = 1; }
         const ci = info.comicInfo || {};
         upsertLibraryFile(db, {
-          path: f.path, dir: f.dir, name: f.name, size, mtime,
+          path: f.path, dir: f.dir, name: f.name, size, mtime: keepLooking(info, mtime) ? 0 : mtime,
           page_count: info.pageCount ?? null, has_metadata: info.hasComicInfo ? 1 : 0,
           ci_series: ci.series || null, ci_number: ci.number || null, ci_volume: ci.volume || null, ci_title: ci.title || null,
           valid, error, verified,
@@ -261,7 +274,8 @@ export async function indexFolderForSeries({ db, dir, seriesId, cvId = null, dee
   let pruned = 0;
   for (const row of db.prepare('SELECT path, issue_id FROM library_files WHERE series_id=?').all(seriesId)) {
     if (seen.has(row.path)) continue;
-    const gone = await fs.stat(row.path).then(() => false).catch(() => true);
+    // Only a clear "not there": a disk or network error says nothing.
+    const gone = await fs.stat(row.path).then(() => false, (e) => e?.code === 'ENOENT' || e?.code === 'ENOTDIR');
     if (!gone) continue; // lives outside the scanned folder and still exists
     db.prepare('DELETE FROM library_files WHERE path=?').run(row.path);
     if (row.issue_id != null) {

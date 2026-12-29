@@ -17,6 +17,7 @@ const catalog = (lang) => JSON.parse(fs.readFileSync(path.join(LOCALES, lang, 'e
 // Raised only by programming mistakes, plugin authors, or internals that never
 // reach a response body (or carry nothing worth translating).
 const DEVELOPER_ONLY = new Set([
+  'the files changed while they were compared', // only logged
   'missing', 'Error', 'HTTP {detail}', 'page {detail}', 'no fixture for {detail}',
   'attestation: master key required', 'attestation: version required', 'count worker gone', 'archive reader unavailable',
   'downloadMedia needs a db', 'downloadMedia needs a title',

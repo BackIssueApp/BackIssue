@@ -11,6 +11,7 @@ import config from './config.js';
 import { parseRootFolders, seriesFolderName } from './paths.js';
 import { fileStemFromPattern } from './naming.js';
 import { sidecarPath } from './archive.js';
+import { moveLibraryFile } from './db.js';
 
 // Series naming fields, preferring ComicVine's clean name/publisher/start-year.
 function seriesForNaming(db, series) {
@@ -169,11 +170,6 @@ export async function refileSeries(db, series) {
   const plan = await planSeries(db, series);
   const res = { series: series.title, moved: 0, unchanged: 0, skipped: 0, errors: [] };
   const oldDirs = new Set();
-  // The index row AND the issue's recorded file move together — a stale
-  // issues.file_path reads as "downloaded file missing" and re-downloads it.
-  const update = db.prepare('UPDATE library_files SET path = ?, dir = ?, name = ? WHERE path = ?');
-  const updateIssue = db.prepare('UPDATE issues SET file_path = ? WHERE file_path = ?');
-  const record = db.transaction((from, to) => { update.run(to, path.dirname(to), path.basename(to), from); updateIssue.run(to, from); });
   let firstNewDir = null;
   for (const p of plan) {
     if (p.status === 'unchanged') { res.unchanged++; continue; }
@@ -185,7 +181,7 @@ export async function refileSeries(db, series) {
       else res.errors.push(`${path.basename(p.from)}: ${e.message}`);
       continue;
     }
-    try { record(p.from, p.to); }
+    try { moveLibraryFile(db, p.from, p.to); }
     catch (e) { console.warn('refile: moved but not recorded (a rescan fixes it)', p.from, '->', p.to, e?.message || e); res.errors.push(`${path.basename(p.from)}: ${e.message}`); }
     oldDirs.add(path.dirname(p.from));
     firstNewDir = firstNewDir || path.dirname(p.to);

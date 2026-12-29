@@ -23,6 +23,15 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
   switched off, and the earlier issues of a series set to new issues only.
 - A download that is missing from the client for a moment is no longer marked as failed.
 - NZBGet: finished downloads are now removed as intended.
+- **Convert CBR compares pages before it deletes anything.** When a .cbz of the same name holds a
+  different comic, both files are kept.
+- **Writing metadata into a comic is safe against a crash or a full disk.** Nothing already in the file
+  is overwritten, and a write that was cut off is undone the next time the file is read.
+- **An empty library folder no longer clears the library.** If a folder that held comics is suddenly
+  empty, usually because a drive did not mount, its files stay on record. A disk error on one file
+  no longer counts as a deleted file either.
+- Renaming, moving and converting files keep the matches you set by hand.
+- A single manga chapter is no longer counted as the volume with the same number.
 - Libraries that keep metadata beside the file keep the original .cbr.
 - An EPUB that can't be converted is refused instead of being saved under a .cbz name.
 - Converting to CBZ no longer drops parts of a page. An EPUB page with words beside its picture, or a

@@ -83,7 +83,7 @@ export async function sessionLost() {
     location.reload();
   } catch {
     // No answer three times over: the 401 stands, nothing private stays on screen.
-    if (++unanswered >= 3) { unanswered = 0; auth.user = null; checkingSession = false; return; }
+    if (++unanswered >= 3) { unanswered = 0; auth.user = null; location.reload(); return; }
     // Ask again, once, however many calls fail meanwhile.
     setTimeout(() => { checkingSession = false; sessionLost(); }, 5000);
     return;

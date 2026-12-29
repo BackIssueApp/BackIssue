@@ -222,5 +222,7 @@
   "srvPackNoComicsInDownload": "已完成的下载中没有找到漫画文件",
   "srvPackRestKept": "并非所有文件都已导入，因此保留了下载：{detail}",
   "srvCorruptArchive": "压缩包已损坏：{detail}",
-  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "此电子邮件地址已属于一个使用其他方式登录的账户。请先用那种方式登录一次，然后重试。"
+  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "此电子邮件地址已属于一个使用其他方式登录的账户。请先用那种方式登录一次，然后重试。",
+  "srvDiskFull": "磁盘无法再写入数据",
+  "srvLibraryFolderEmptied": "原有的漫画未找到，驱动器是否已挂载：{detail}"
 }

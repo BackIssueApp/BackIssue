@@ -222,5 +222,7 @@
   "srvPackNoComicsInDownload": "nenhum arquivo de quadrinhos encontrado no download concluído",
   "srvPackRestKept": "nem tudo foi importado, então o download foi mantido: {detail}",
   "srvCorruptArchive": "arquivo compactado corrompido: {detail}",
-  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Este endereço de e-mail já pertence a uma conta que entra de outra forma. Entre uma vez dessa forma e tente novamente."
+  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Este endereço de e-mail já pertence a uma conta que entra de outra forma. Entre uma vez dessa forma e tente novamente.",
+  "srvDiskFull": "o disco não aceitou mais dados",
+  "srvLibraryFolderEmptied": "nenhum quadrinho encontrado onde antes havia, a unidade está montada?: {detail}"
 }

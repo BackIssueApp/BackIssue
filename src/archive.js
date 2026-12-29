@@ -6,8 +6,9 @@ import yauzl from 'yauzl';
 import { load } from 'cheerio';
 import JSZip from 'jszip';
 import { onRarWorker } from './rarWorker.js';
-import { toArrayBuffer, rarInfo, rarList, rarExtract, rarVerify, rarToCbz } from './rarOps.js';
+import { toArrayBuffer, rarInfo, rarList, rarSums, rarExtract, rarVerify, rarToCbz } from './rarOps.js';
 import { nameTaken, claimNames, moveToFreeName } from './claims.js';
+import { recoverInterruptedTag, writeFinished, crc32 } from './cbzTag.js';
 import { readText, readEntry, entryReader, matchesChecksum, keepPacked, totalFor, MAX_TEXT_BYTES } from './zipread.js';
 
 // Must stay in step with the reader plugin's own page test (its pages.js) — it
@@ -313,7 +314,15 @@ export async function readArchiveInfo(path) {
   // Prefer the sniffed format so a mislabeled file (RAR bytes in a .cbz, etc.)
   // is read with the right decoder instead of being reported corrupt.
   const fmt = (await sniffFormat(p)) ?? byExt;
-  const info = await (fmt === 'pdf' ? readPdfInfo(p) : fmt === 'cbr' ? readRarInfo(p) : readZipInfo(p));
+  const started = Date.now();
+  let info = await (fmt === 'pdf' ? readPdfInfo(p) : fmt === 'cbr' ? readRarInfo(p) : readZipInfo(p));
+  // Being tagged this moment? Then it says nothing about the file.
+  if (!info.ok && fmt === 'cbz' && (await writeFinished(p) || (await fs.stat(p).catch(() => null))?.mtimeMs >= started - 2000)) info = await readZipInfo(p);
+  // A tag the server was writing when it went down leaves a zip without an end.
+  if (!info.ok && fmt === 'cbz' && !info.pageCount && await recoverInterruptedTag(p)) {
+    console.warn(`${p}: an interrupted metadata write was undone`);
+    info = await readZipInfo(p);
+  }
   // A sidecar wins over embedded metadata: when both exist the sidecar is the
   // newer intent (written without touching the archive).
   const side = await readSidecarInfo(p);
@@ -343,6 +352,48 @@ export async function cbrBufferToCbz(buffer) {
 // caller owns its page order. Throws for an archive over the ceiling.
 function assertRarSize(size) {
   if (size > MAX_RAR_BYTES) throw new Error(`archive too large to open (${Math.round(size / 1024 / 1024)}MB > ${MAX_RAR_MB}MB ceiling — raise it with MAX_RAR_MB)`);
+}
+
+// The checksums of an archive's pages, or null when they can't be told: from its
+// directory, or with `read` from what its pages really hold (a RAR's are checked
+// while it is unpacked, see verifyArchive).
+async function pageSums(path, { read = false } = {}) {
+  let entries;
+  if ((await sniffFormat(path)) === 'cbr') {
+    if ((await fs.stat(path)).size > MAX_RAR_BYTES) return null;
+    const sums = async () => rarSums(toArrayBuffer(await fs.readFile(path)));
+    entries = await withRarSlot(() => onRarWorker('sums', { path }, sums));
+  } else {
+    entries = await new Promise((resolve, reject) => yauzl.open(path, { lazyEntries: true }, (err, zip) => {
+      if (err) return reject(err);
+      const out = [];
+      zip.on('error', reject);
+      zip.on('entry', (e) => {
+        if (!read || !isImageName(e.fileName)) { out.push({ name: e.fileName, crc: e.crc32, size: e.uncompressedSize }); return zip.readEntry(); }
+        zip.openReadStream(e, (error, stream) => {
+          const fail = (x) => { zip.close(); reject(x); };
+          if (error) return fail(error);
+          let crc = 0, size = 0;
+          stream.on('data', (d) => { crc = crc32(d, crc); size += d.length; });
+          stream.on('error', fail);
+          stream.on('end', () => { out.push({ name: e.fileName, crc, size }); zip.readEntry(); });
+        });
+      });
+      zip.on('end', () => resolve(out));
+      zip.readEntry();
+    }));
+  }
+  const pages = entries.filter((e) => isImageName(e.name));
+  return pages.length && pages.every((e) => e.crc) ? pages.map((e) => `${e.crc >>> 0}:${e.size}`) : null;
+}
+
+/** Does archive `b` hold every page of archive `a`, byte for byte? */
+export async function holdsPagesOf(b, a) {
+  const [has, wants] = [await pageSums(b, { read: true }), await pageSums(a)];
+  if (!has || !wants) return false;
+  const left = new Map();
+  for (const s of has) left.set(s, (left.get(s) || 0) + 1);
+  return wants.every((s) => { const n = left.get(s) || 0; left.set(s, n - 1); return n > 0; });
 }
 
 /** Names of every file entry in a RAR archive (nothing is decompressed). */

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import { existsSync } from 'node:fs';
 import { normalizeNumber } from './matcher.js';
@@ -1250,6 +1251,34 @@ export function clearFileIssueOverride(db, path) {
   return db.prepare('DELETE FROM file_issue_overrides WHERE path = ?').run(path).changes;
 }
 
+/** A comic file was moved or converted from one path to another: its index row,
+ *  the issue's recorded file and a match made by hand all move with it, or none
+ *  does. A row left at `to` belonged to a file that is gone, unless `keep`: then
+ *  the file at `to` is a copy with a row of its own, and it stays. It takes over
+ *  a match made by hand when it has none itself. */
+export function moveLibraryFile(db, from, to, { keep = false } = {}) {
+  if (from === to) return;
+  db.transaction(() => {
+    const stay = keep && !!getLibraryFile(db, to);
+    // Kept, `to` also keeps an assignment made by hand while the index had lost sight of it.
+    const hand = keep && getFileIssueOverride(db, to);
+    if (!stay && !hand) db.prepare('DELETE FROM file_issue_overrides WHERE path=?').run(to);
+    else if (stay && getFileIssueOverride(db, from) && !getFileIssueOverride(db, to)) {
+      const f = getLibraryFile(db, from);
+      if (f) db.prepare('UPDATE library_files SET series_id=?, issue_id=?, cv_issue_id=? WHERE path=?').run(f.series_id, f.issue_id, f.cv_issue_id, to);
+    }
+    // The copy that stays is another issue's: what `from` was downloaded for is missing again.
+    const [a, b] = [getLibraryFile(db, from)?.cv_issue_id, hand || (stay && getLibraryFile(db, to)?.cv_issue_id)];
+    if (a && b && a !== b) db.prepare("UPDATE issues SET status='pending', file_path=NULL WHERE file_path=? AND status='done'").run(from);
+    db.prepare('DELETE FROM library_files WHERE path=?').run(stay ? from : to);
+    db.prepare('UPDATE library_files SET path=?, dir=?, name=? WHERE path=?').run(to, path.dirname(to), path.basename(to), from);
+    db.prepare('UPDATE issues SET file_path=? WHERE file_path=?').run(to, from);
+    db.prepare(`UPDATE OR ${stay || hand ? 'IGNORE' : 'REPLACE'} file_issue_overrides SET path=? WHERE path=?`).run(to, from);
+    if (stay || hand) db.prepare('DELETE FROM file_issue_overrides WHERE path=?').run(from);
+    if (!stay && hand) db.prepare('UPDATE library_files SET cv_issue_id=? WHERE path=?').run(hand, to);
+  })();
+}
+
 // --- Library health index ---
 export function upsertLibraryFile(db, r) {
   // series_id/issue_id are NOT touched on conflict — the link is preserved across
@@ -1996,7 +2025,7 @@ export function seriesCollectionDetail(db, id, userId = null) {
       wanted: wantedBy.size, picks,
       // Present on disk but tied to no issue — the UI shows these so a file
       // that reads as "missing" is explained rather than invisible.
-      unlinkedFiles: files.filter((f) => f.cv_issue_id == null && f.issue_id == null).map((f) => ({ ...asFile(f), ci_number: f.ci_number, ci_volume: f.ci_volume })),
+      unlinkedFiles: files.filter((f) => f.cv_issue_id == null).map((f) => ({ ...asFile(f), ci_number: f.ci_number, ci_volume: f.ci_volume })),
     };
   }
 

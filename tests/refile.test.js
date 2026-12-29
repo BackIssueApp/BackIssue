@@ -18,6 +18,7 @@ function setup() {
     CREATE TABLE cv_issues (comicvine_id INTEGER PRIMARY KEY, cv_series_id INTEGER, issue_number TEXT, name TEXT, cover_date TEXT);
     CREATE TABLE library_files (path TEXT PRIMARY KEY, dir TEXT, name TEXT, series_id INTEGER, cv_issue_id INTEGER, valid INTEGER);
     CREATE TABLE issues (id INTEGER PRIMARY KEY, file_path TEXT);
+    CREATE TABLE file_issue_overrides (path TEXT PRIMARY KEY, cv_issue_id INTEGER);
     INSERT INTO series VALUES (1, 'Batman', 900, NULL), (2, 'Loose Files', NULL, NULL);
     INSERT INTO cv_series VALUES (900, 'Batman', 'DC Comics', '2011');
     INSERT INTO cv_issues VALUES (10, 900, '1', 'The Court of Owls', '2011-11-01'), (11, 900, '2', NULL, '2011-12-01');

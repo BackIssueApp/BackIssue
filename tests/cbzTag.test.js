@@ -52,7 +52,7 @@ test('tags an untagged cbz: pages unchanged, ComicInfo readable by both zip read
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('re-tagging replaces the ComicInfo it wrote, reusing its space', async () => {
+test('re-tagging replaces the ComicInfo it wrote; the same tag again writes nothing', async () => {
   const { p, dir } = await makeCbz();
   await writeComicInfoInPlace(p, XML1);
   const size1 = (await fs.stat(p)).size;

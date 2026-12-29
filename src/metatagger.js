@@ -1,11 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { getCvIssue, getCvSeries, setCvIssueDetail, getLibraryFile } from './db.js';
+import { getCvIssue, getCvSeries, setCvIssueDetail, getLibraryFile, moveLibraryFile } from './db.js';
 import { logWarn } from './logstore.js';
 import { convertCbrToCbz, sidecarPath, tempNameFor } from './archive.js';
 import { keepPacked } from './zipread.js';
-import { writeComicInfoInPlace } from './cbzTag.js';
+import { writeComicInfoInPlace, withFileLock } from './cbzTag.js';
 import { normalizeNumber } from './matcher.js';
 import { isMintedId } from './metron.js';
 import { BUILTIN_CATALOG_RANGES } from './db.js';
@@ -196,6 +196,10 @@ export async function tagCbzBuffer(buffer, xml) {
 const REBUILD_MAX_BYTES = 512 * 1024 * 1024;
 export async function writeComicInfo(cbzPath, xml) {
   if (!/\.cbz$/i.test(cbzPath)) throw new Error('can only tag .cbz files');
+  // One writer per file: "Tag all" and a tag from the series page can meet.
+  return withFileLock(cbzPath, () => writeLocked(cbzPath, xml));
+}
+async function writeLocked(cbzPath, xml) {
   try { return await writeComicInfoInPlace(cbzPath, xml); }
   catch (e) {
     if (e?.code !== 'NOT_SIMPLE_ZIP') throw e;
@@ -204,9 +208,10 @@ export async function writeComicInfo(cbzPath, xml) {
   }
   const buffer = await fs.readFile(cbzPath);
   const out = await tagCbzBuffer(buffer, xml);
-  const tmp = path.join(path.dirname(cbzPath), `.tag-${process.pid}-${path.basename(cbzPath)}`);
-  await fs.writeFile(tmp, out);
-  await fs.rename(tmp, cbzPath);
+  const { mode } = await fs.stat(cbzPath);
+  const tmp = tempNameFor(cbzPath);
+  try { await fs.writeFile(tmp, out, { flag: 'wx', mode }); await fs.rename(tmp, cbzPath); }
+  catch (e) { if (e?.code !== 'EEXIST') await fs.rm(tmp, { force: true }).catch(() => {}); throw e; }
 }
 
 // Write the same XML as a sidecar next to the archive (atomic temp → rename).
@@ -268,7 +273,7 @@ export async function tagFileFromCv(db, client, filePath) {
   } else if (/\.cbr$/i.test(filePath)) {
     try {
       const { cbzPath } = await convertCbrToCbz(filePath);
-      db.prepare('UPDATE library_files SET path=?, name=? WHERE path=?').run(cbzPath, path.basename(cbzPath), filePath);
+      moveLibraryFile(db, filePath, cbzPath);
       filePath = cbzPath;
       row = getLibraryFile(db, cbzPath);
     } catch (e) { return log('error', `CBR→CBZ conversion failed: ${e?.message || e}`); }

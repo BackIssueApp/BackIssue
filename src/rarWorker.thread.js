@@ -2,12 +2,13 @@
 // synchronously in WASM, which held the event loop for seconds on a big .cbr.
 import { parentPort } from 'node:worker_threads';
 import fs from 'node:fs';
-import { toArrayBuffer, rarInfo, rarList, rarExtract, rarVerify, rarToCbz } from './rarOps.js';
+import { toArrayBuffer, rarInfo, rarList, rarSums, rarExtract, rarVerify, rarToCbz } from './rarOps.js';
 
 const read = (path) => toArrayBuffer(fs.readFileSync(path));
 const OPS = {
   info: async ({ path }) => ({ result: await rarInfo(read(path)) }),
   list: async ({ path }) => ({ result: await rarList(read(path)) }),
+  sums: async ({ path }) => ({ result: await rarSums(read(path)) }),
   verify: async ({ path }) => ({ result: await rarVerify(read(path)) }),
   // Bytes are transferred, not copied.
   async extract({ path, files }) {
