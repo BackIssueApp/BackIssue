@@ -22,6 +22,7 @@ import config from './config.js';
 import { recordGrab, activeMediaGrabs, grabPayload } from './db.js';
 import { safeName } from './downloader.js';
 import { walkFiles } from './sources/usenet.js';
+import { findReportedPath } from './paths.js';
 import { mediaHandlerFor, registeredMediaListeners, loadPlugins } from './plugins.js';
 import { sourcesForType } from './sources/index.js';
 import { logInfo, logWarn } from './logstore.js';
@@ -102,26 +103,11 @@ export function sniffMediaExt(buf, url = '') {
 /** The files in a completed download the handler can file: a single file
  *  as itself, a folder walked for the handler's extensions (largest first). */
 export async function mediaFilesIn(root, exts) {
-  let st = await fs.stat(root).catch(() => null);
-  if (!st) {
-    // The client reported a name we can't see (non-ASCII mangled across a
-    // mount). The entry is still there under its real name, so take the one
-    // sibling whose name folds to the same ASCII — never the whole parent,
-    // which holds every other download in the category.
-    const fold = (n) => String(n).toLowerCase().replace(/[^a-z0-9]+/g, '');
-    // "Blüdwire" reported as "Bl?dwire" or "Bldwire": the ASCII letters agree
-    // in order, with at most a few lost to the mangling.
-    const subseq = (a, b) => { let i = 0; for (const ch of b) if (ch === a[i]) i++; return i === a.length; };
-    const twin = (a, b) => a === b || (Math.abs(a.length - b.length) <= 3 && (a.length < b.length ? subseq(a, b) : subseq(b, a)));
-    const want = fold(path.basename(root));
-    const parent = path.dirname(root);
-    const names = await fs.readdir(parent).catch(() => []);
-    const twins = want ? names.filter((n) => twin(fold(n), want)) : [];
-    if (twins.length !== 1) return [];
-    root = path.join(parent, twins[0]);
-    st = await fs.stat(root).catch(() => null);
-    if (!st) return [];
-  }
+  // A name the client reported mangled is found by its likeness (paths.js),
+  // never by looking through the whole folder, which holds other downloads.
+  root = await findReportedPath(root);
+  const st = root && await fs.stat(root).catch(() => null);
+  if (!st) return [];
   const all = st.isFile() ? [root] : await walkFiles(root);
   const ok = all.filter((f) => exts.includes(path.extname(f).toLowerCase()));
   const sized = await Promise.all(ok.map(async (f) => ({ f, size: (await fs.stat(f).catch(() => null))?.size ?? 0 })));

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import JSZip from 'jszip';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { pdfToCbz, epubToCbz, isEpub, encodePng } from '../src/cbzconvert.js';
 
 // A JPEG as far as pdf-lib's embedder reads it (SOI + SOF0 header): what
@@ -60,6 +60,22 @@ test('a PDF with text, no image, or two images on a page is refused with the pag
     page.drawImage(p, { x: 150, y: 0, width: 150, height: 200 });
   });
   assert.match((await pdfToCbz(two)).reason, /page 1 has 2 images/);
+  const drawn = await pdfOf(async (doc) => {
+    const img = await doc.embedJpg(Uint8Array.from(JPG));
+    const p = doc.addPage([10, 10]);
+    p.drawImage(img, { x: 0, y: 0, width: 10, height: 10 });
+    p.drawRectangle({ x: 0, y: 0, width: 5, height: 5 });
+  });
+  assert.match((await pdfToCbz(drawn)).reason, /page 1 has drawn content/);
+  const raw = (ops) => pdfOf(async (doc) => {
+    const p = doc.addPage([10, 10]);
+    const key = p.node.newXObject('Im', (await doc.embedJpg(Uint8Array.from(JPG))).ref).asString();
+    p.node.set(PDFName.of('Contents'), doc.context.register(doc.context.stream(ops.replace('/Im', key))));
+  });
+  assert.match((await pdfToCbz(await raw('/Im Do 0 0 5 5 re f%x\n'))).reason, /drawn content/);
+  assert.match((await pdfToCbz(await raw('/Im Do (a) Tj'))).reason, /text/);
+  assert.match((await pdfToCbz(await raw('q Q'))).reason, /does not show/);
+  assert.equal((await pdfToCbz(await raw('/Span <</ActualText(S f \\) \\( B)>> BDC q 10 0 0 10 0 0 cm/Im Do Q EMC %f S\n'))).pages, 1);
   assert.match((await pdfToCbz(Buffer.from('%PDF-1.4 garbage'))).reason, /unreadable PDF/);
 });
 
@@ -83,6 +99,31 @@ async function epubOf({ spine = ['p1', 'p2'], extra = {} } = {}) {
   return z.generateAsync({ type: 'nodebuffer' });
 }
 
+test('a PDF page with a note on it, or content that repeats without end, stays a PDF', async () => {
+  const make = (fn) => pdfOf(async (doc) => {
+    const j = await doc.embedJpg(Uint8Array.from(JPG));
+    const page = doc.addPage([300, 200]);
+    page.drawImage(j, { x: 0, y: 0, width: 300, height: 200 });
+    await fn(doc, page);
+  });
+  const annot = (Subtype, extra = {}) => make((doc, page) => page.node.set(PDFName.of('Annots'), doc.context.obj([doc.context.register(doc.context.obj({ Type: 'Annot', Subtype, Rect: [0, 0, 9, 9], ...extra }))])));
+  assert.match((await pdfToCbz(await annot('FreeText'))).reason, /page 1 has annotations/);
+  assert.equal((await pdfToCbz(await annot('Link'))).pages, 1);
+  const bomb = await make((doc, page) => {
+    const s = doc.context.register(doc.context.flateStream(' '.repeat(7 << 20)));
+    page.node.set(PDFName.of('Contents'), doc.context.obj(Array(400).fill(s)));
+  });
+  const t = Date.now();
+  assert.match((await pdfToCbz(bomb)).reason, /page 1 has text/);
+  assert.ok(Date.now() - t < 5000);
+});
+
+test('an EPUB with a damaged page is not converted', async () => {
+  const b = await epubOf({});
+  b[b.indexOf(JPG) + 3] ^= 0xff;
+  assert.match((await epubToCbz(b)).reason, /is damaged/);
+});
+
 test('a fixed-layout EPUB: page images in spine order, the nav skipped, names resolved against each page', async () => {
   const epub = await epubOf();
   assert.equal(await isEpub(epub), true);
@@ -94,6 +135,25 @@ test('a fixed-layout EPUB: page images in spine order, the nav skipped, names re
   // Reversed spine, reversed pages.
   const back = await epubToCbz(await epubOf({ spine: ['p2', 'p1'] }));
   assert.ok((await entry(back.buffer, '001.png')).equals(PNG));
+});
+
+test('an EPUB page with words beside its image is refused, and "%" in a name is just a character', async () => {
+  const page = (body) => ({ 'OEBPS/text/p2.xhtml': `<html><head><title>Page 2</title><style>p{}</style></head><body>${body}</body></html>` });
+  const words = await epubToCbz(await epubOf({ extra: page('<h1>Chapter 1</h1><img src="../images/c.png"/>') }));
+  assert.match(words.reason, /p2\.xhtml has text/);
+  const both = await epubToCbz(await epubOf({ extra: page(`<img src="../images/c.png"/><img src='../images/a%20b.jpg'/>`) }));
+  assert.match(both.reason, /has 2 images/);
+  // The page itself, not what a script would swap in or a lookalike attribute.
+  const lazy = await epubToCbz(await epubOf({ extra: page(`<img alt="a > b" data-src='../images/c.png' src="../images/a%20b.jpg"/>`) }));
+  assert.equal(lazy.reason, undefined);
+  const lz = await JSZip.loadAsync(lazy.buffer);
+  assert.ok(Object.keys(lz.files).at(-1).endsWith('.jpg'));
+  const shape = await epubToCbz(await epubOf({ extra: page('<svg><image xlink:href="../images/c.png"/><path d="M0 0"/></svg>') }));
+  assert.match(shape.reason, /drawn content/);
+  assert.equal((await epubToCbz(await epubOf({ extra: page('<!-- p 2 --><div>&nbsp;<img alt="Page two" src="../images/c.png"/></div>') }))).pages, 2);
+  const src = await JSZip.loadAsync(await epubOf({ extra: page('<img src="../images/50%.png"/>') }));
+  src.file('OEBPS/images/50%.png', 'x');
+  assert.equal((await epubToCbz(await src.generateAsync({ type: 'nodebuffer' }))).pages, 2);
 });
 
 test('an EPUB with a text page is refused; a plain CBZ is not an EPUB', async () => {

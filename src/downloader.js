@@ -6,14 +6,15 @@ import { PDFDocument } from 'pdf-lib';
 import { pdfToCbz, epubToCbz, isEpub } from './cbzconvert.js';
 import config from './config.js';
 import fsp from 'node:fs/promises';
-import { claimNextQueued, setIssueStatus, getSeriesById, getCvSeries, listIssues, recordGrab, recordImport, seriesSearchNames, withIssueDates } from './db.js';
+import { getLibraryFile, upsertLibraryFile, linkLibraryFile, deleteLibraryFile, claimNextQueued, setIssueStatus, getSeriesById, getCvSeries, listIssues, recordGrab, recordImport, seriesSearchNames, withIssueDates } from './db.js';
 import { detectEdition } from './editions.js';
 import { fileStemFromPattern } from './naming.js';
 import { resolveSeriesDir } from './paths.js';
 import { indexDownloadedFile } from './library.js';
 import { tagCbzBuffer, taggingEnabled, xmlForIssue, writeSidecar, tagPlacementFor } from './metatagger.js';
-import { cbrBufferToCbz, unwrapNestedBuffer, isImageName, readArchiveInfo, sidecarPath } from './archive.js';
+import { cbrBufferToCbz, unwrapNestedBuffer, isImageName, readArchiveInfo, sidecarPath, tempNameFor, comicInfoOf, pdfBufferProblem, zipIsWhole } from './archive.js';
 import { makeCvClient } from './cv.js';
+import { nameTaken, claimNames, moveToFreeName } from './claims.js';
 // NOTE: sources/index.js is imported lazily inside runQueue to avoid a module
 // cycle (a source that builds files imports from here).
 
@@ -109,10 +110,10 @@ export function seriesForSearch(title) {
 // .part is swept by the library scan).
 export async function placeFile({ buffer, destPath }) {
   await fsp.mkdir(path.dirname(destPath), { recursive: true });
-  const part = `${destPath}.part`;
+  const part = tempNameFor(destPath);
   try {
     await fsp.writeFile(part, buffer);
-    await fsp.rename(part, destPath);
+    await moveToFreeName(part, destPath);
   } catch (e) {
     await fsp.rm(part, { force: true }).catch(() => {});
     throw e;
@@ -120,21 +121,31 @@ export async function placeFile({ buffer, destPath }) {
   return { path: destPath };
 }
 
-function uniquePath(p) {
+// Is there a comic or a metadata file of this name, in any format? They share
+// one metadata file, so a second comic under the name would get the first's.
+const stemTaken = (p) => ['cbz', 'cbr', 'pdf', 'zip', 'rar', 'xml'].flatMap((x) => [x, x.toUpperCase()])
+  .some((x) => nameTaken(p.replace(/[^.\\/]+$/, x)));
+
+// The name, and that of the metadata file that would go with it: one left there
+// by another comic is read before what is inside the new one.
+const tagTaken = (p) => nameTaken(p) || nameTaken(sidecarPath(p));
+
+function uniquePath(p, taken) {
   const m = p.match(/^(.*?)(\.[^.\/\\]+)$/);
   const base = m ? m[1] : p, ext = m ? m[2] : '';
   let i = 2;
-  while (existsSync(`${base} (${i})${ext}`)) i++;
+  while (taken(`${base} (${i})${ext}`)) i++;
   return `${base} (${i})${ext}`;
 }
 
 // Shared import step for every download source: take a finished comic (buffer or
 // a file on disk), bake in the ComicVine ComicInfo.xml (if provided), and place
 // it in the comic's folder. Returns { path, tagged }.
-export async function finalizeComic({ buffer, srcPath, format = 'cbz', issue, seriesTitle, seriesYear, seriesPath, seriesType = 'comic', comicInfoXml = null, tagPlacement = 'embed' }) {
+export async function finalizeComic({ buffer, srcPath, format = 'cbz', issue, seriesTitle, seriesYear, seriesPath, seriesType = 'comic', comicInfoXml = null, tagPlacement = 'embed', verified = false, onPlace = () => {} }) {
   let buf = buffer || (srcPath ? await fsp.readFile(srcPath) : null);
   if (!buf) throw new Error('no comic data to finalize');
   const sidecar = tagPlacement === 'sidecar';
+  let wrapperInfo = null, noInfo = false, damaged = false; // metadata that can't be read; pages that differ from their checksums
   // Sniff the REAL container from magic bytes, not the source's extension — a
   // source can hand us a .cbr (RAR) or a mislabeled file. A RAR must be repacked
   // to a real zip before we can tag it (tagCbzBuffer is JSZip) or file it as
@@ -145,20 +156,23 @@ export async function finalizeComic({ buffer, srcPath, format = 'cbz', issue, se
     // A fixed-layout EPUB (official digital manga, mostly) is a zip of one
     // image per page: with the option on, copy the pages out as a CBZ so the
     // file can be tagged and read like any other comic.
-    if (config.convertToCbz && await isEpub(buf)) {
+    // An EPUB under a .cbz name would be a lie, so it converts or is refused.
+    if (await isEpub(buf)) {
+      if (!config.convertToCbz) throw notWanted('EPUB download not imported: converting downloads to CBZ is turned off in Settings');
       const c = await epubToCbz(buf);
-      if (c.buffer) buf = c.buffer;
-      else console.warn(`${seriesTitle}: EPUB kept as it is — ${c.reason}`);
+      if (!c.buffer) throw notWanted(`EPUB could not be converted to CBZ: ${c.reason}`);
+      buf = c.buffer;
     }
     // A zip is not automatically a comic. Some releases are a .cbz wrapped
     // around a .cbr: the magic bytes say zip, it tags cleanly, and there is
     // nothing inside to read. Straighten it out HERE, before it is written,
     // rather than filing a file the library will have to flag later.
     const un = await unwrapNestedBuffer(buf);
-    if (un.buffer) { buf = un.buffer; }
+    if (un.buffer) { buf = un.buffer; noInfo = !!un.unreadableInfo; wrapperInfo = un.wrapperInfo; }
     else if (un.reason !== 'already has pages') {
       throw new Error(`downloaded file has no pages (${un.reason}) — the source copy is not a readable comic`);
     }
+    damaged = !(await zipIsWhole(buf));
   }
   else if (buf.toString('latin1', 0, 4) === 'Rar!') {                         // "Rar!" → repack
     // Repack RAR → CBZ so it can be tagged and read as a zip. A RAR too large
@@ -166,9 +180,10 @@ export async function finalizeComic({ buffer, srcPath, format = 'cbz', issue, se
     // reads CBR natively — it just can't be repacked or ComicInfo-tagged.
     // Sidecar placement skips the repack entirely: metadata lands next to the
     // file, so the RAR can stay byte-identical to what the source shared.
-    if (sidecar) format = 'cbr';
+    // Unpacking it is still the test that every page is whole.
+    if (sidecar && verified) format = 'cbr';
     else {
-      try { buf = await cbrBufferToCbz(buf); format = 'cbz'; }
+      try { const cbz = await cbrBufferToCbz(buf); if (sidecar) format = 'cbr'; else { buf = cbz; format = 'cbz'; } }
       catch (e) {
         if (!/too large to convert/i.test(String(e?.message))) throw e;
         format = 'cbr'; // keep the raw RAR bytes; file it as .cbr
@@ -177,6 +192,8 @@ export async function finalizeComic({ buffer, srcPath, format = 'cbz', issue, se
   }
   else if (buf.toString('latin1', 0, 4) === '%PDF') {                         // "%PDF"
     format = 'pdf';
+    const problem = pdfBufferProblem(buf);
+    if (problem) throw new Error(problem);
     // Same for a PDF of one image per page: the images are copied out as they
     // are (never rendered). Anything else stays a PDF, with the reason logged.
     if (config.convertToCbz) {
@@ -209,23 +226,44 @@ export async function finalizeComic({ buffer, srcPath, format = 'cbz', issue, se
   // beside it; finishImport moves the new file onto the clean name once the
   // old copy has been superseded.
   const cleanPath = dest;
-  if (existsSync(dest)) {
+  // Beside-the-file metadata is named after the comic whatever its format, so
+  // that name has to be free too.
+  const taken = sidecar ? stemTaken : tagTaken;
+  if (taken(dest)) {
     const cid = trailingIdFromUrl(issue.url); // stable source id when present
     const byId = cid ? dest.replace(/(\.(?:cbz|cbr|pdf))$/i, ` (${cid})$1`) : null;
-    dest = byId && !existsSync(byId) ? byId : uniquePath(dest);
+    dest = byId && !taken(byId) ? byId : uniquePath(dest, taken);
   }
+  const release = claimNames(dest, ...(sidecar ? [sidecarPath(dest)] : []));
+  try {
   let tagged = false;
+  let original = null; // what the download said about itself, before our own tag covers it
+  onPlace(dest);
   if (sidecar) {
     // Never rewrite the archive: place the exact downloaded bytes, then put
     // the metadata beside them.
     await placeFile({ buffer: buf, destPath: dest });
-    if (comicInfoXml && /\.(cbz|cbr)$/i.test(dest)) { await writeSidecar(dest, comicInfoXml); tagged = true; }
+    const info = await readArchiveInfo(dest);
+    original = format === 'cbz' ? await comicInfoOf(buf) : info.claims?.length ? { ...info.claims[0], also: info.claims.slice(1) } : null;
+    if (comicInfoXml && /\.(cbz|cbr)$/i.test(dest)) {
+      // The comic is in place: without its metadata file it is still a good import.
+      try { await writeSidecar(dest, comicInfoXml); tagged = true; }
+      catch (e) { console.warn(`could not write the metadata file for ${dest}: ${e?.message || e}`); }
+    }
   } else {
+    if (format === 'cbz') original = await comicInfoOf(buf);
     if (format === 'cbz' && comicInfoXml) { buf = await tagCbzBuffer(buf, comicInfoXml); tagged = true; }
     await placeFile({ buffer: buf, destPath: dest });
   }
-  return { path: dest, tagged, cleanPath };
+  if (wrapperInfo) original = { ...wrapperInfo, also: [...(wrapperInfo.also || []), ...(original ? [original, ...(original.also || [])] : [])] };
+  if (noInfo || damaged) original = { ...original, unreadable: true };
+  return { path: dest, tagged, cleanPath, original, sidecar };
+  } finally { release(); } // the file itself holds the name now
 }
+
+// This copy can't be imported and fetching it again won't change that: the
+// next source gets its turn instead of a retry.
+const notWanted = (message) => Object.assign(new Error(message), { noRetry: true });
 
 // Recover issues left in 'downloading' by a previous crashed/killed run. Runs
 // once at boot (never while a queue is live — those rows are someone's
@@ -237,10 +275,20 @@ export async function reconcileDownloading(db) {
     for (const issue of listIssues(db, { status })) {
       const f = issueFiling(db, issue);
       const dated = withIssueDates(db, issue, f.series?.cv_id);
+      // One on record as expected for this issue, wherever it was put.
+      const landed = db.prepare('SELECT path FROM library_files WHERE issue_id=? AND doubtful=1 AND mtime=0').all(issue.id);
       let existing = null;
-      for (const fmt of ['cbz', 'cbr', 'pdf']) {
+      for (const { path: p } of landed) if (!existing && existsSync(p) && (await readArchiveInfo(p)).ok) {
+        existing = p;
+        // What it said about itself is not known any more, so it stays in doubt.
+        const cvIssueId = Number((/^cvissue:(\d+)$/.exec(String(issue.url || '')) || [])[1]) || null;
+        await indexDownloadedFile(db, { path: p, seriesId: issue.series_id, issueId: issue.id, cvId: f.series?.cv_id, cvIssueId, original: { unreadable: true } });
+      }
+      for (const fmt of existing ? [] : ['cbz', 'cbr', 'pdf']) {
         const p = targetPath(f.seriesTitle, dated, fmt, f.seriesYear, f.seriesPath, f.seriesType);
-        if (existsSync(p) && (await readArchiveInfo(p)).ok) { existing = p; break; }
+        // A copy the library already lists was there before this download (a
+        // re-download keeps it until the new one is in), so it proves nothing.
+        if (existsSync(p) && !getLibraryFile(db, p) && (await readArchiveInfo(p)).ok) { existing = p; break; }
       }
       if (existing) setIssueStatus(db, issue.id, 'done', { filePath: existing });
       else setIssueStatus(db, issue.id, 'queued');
@@ -284,23 +332,52 @@ export async function buildIssueContext(db, issue, cvClient) {
 // suffixed name is a valid place to stay.
 async function takeCleanName(db, result) {
   const { path: from, cleanPath: to } = result;
-  if (!to || to === from || existsSync(to)) return;
+  const side = sidecarPath(from);
+  const hasSide = !!side && side !== from && existsSync(side);
+  if (!to || to === from || (hasSide || result.sidecar ? stemTaken : tagTaken)(to)) return;
+  const release = claimNames(to, sidecarPath(to));
   try {
-    await fsp.rename(from, to);
-    const side = sidecarPath(from);
-    if (side !== from && existsSync(side)) await fsp.rename(side, sidecarPath(to)).catch(() => {});
+    await moveToFreeName(from, to);
+    if (hasSide) await fsp.rename(side, sidecarPath(to)).catch(() => {});
     result.path = to;
     db.prepare('DELETE FROM library_files WHERE path=?').run(to); // a stale row: the file was gone
     db.prepare('UPDATE library_files SET path=?, name=? WHERE path=?').run(to, path.basename(to), from);
     db.prepare('UPDATE issues SET file_path=? WHERE file_path=?').run(to, from);
   } catch (e) { console.warn('rename to clean name failed', from, e?.message || e); }
+  finally { release(); }
 }
 
 // Shared import tail: place the finished comic, mark the issue done, index it as
 // owned, and emit tag-log/done progress. Used by both the immediate download path
 // and the deferred (usenet) monitor.
+// The file goes on record as in doubt before it is there: after a crash in
+// between, a scan would find a file with our own tag and trust it. No size and
+// no time, so the scan reads it. Returns what puts the record back as it was.
+function expectFile(db, p, issue) {
+  const before = getLibraryFile(db, p);
+  db.transaction(() => {
+    upsertLibraryFile(db, { path: p, dir: path.dirname(p), name: path.basename(p), size: 0, mtime: 0, valid: 0 });
+    linkLibraryFile(db, p, issue.series_id, issue.id);
+    db.prepare('UPDATE library_files SET doubtful=1 WHERE path=?').run(p);
+  })();
+  return db.transaction(() => {
+    deleteLibraryFile(db, p);
+    const cols = before && Object.keys(before);
+    if (cols) db.prepare(`INSERT INTO library_files (${cols.join(',')}) VALUES (${cols.map((c) => `@${c}`).join(',')})`).run(before);
+  });
+}
+
 export async function finishImport(db, { issue, ic, fetched, source, onProgress = () => {} }) {
-  const result = await finalizeComic({ ...fetched, issue: withIssueDates(db, issue, ic.series?.cv_id), seriesTitle: ic.seriesTitle, seriesYear: ic.seriesYear, seriesPath: ic.seriesPath, seriesType: ic.seriesType, comicInfoXml: ic.comicInfoXml, tagPlacement: ic.tagPlacement });
+  let expected = null, undo = null;
+  const onPlace = (p) => { undo = expectFile(db, p, issue); expected = p; };
+  let result;
+  try {
+    result = await finalizeComic({ ...fetched, onPlace, issue: withIssueDates(db, issue, ic.series?.cv_id), seriesTitle: ic.seriesTitle, seriesYear: ic.seriesYear, seriesPath: ic.seriesPath, seriesType: ic.seriesType, comicInfoXml: ic.comicInfoXml, tagPlacement: ic.tagPlacement });
+  } catch (e) {
+    if (expected && (e?.code === 'EEXIST' || !existsSync(expected))) undo(); // not there, or not ours
+    else if (expected && e && typeof e === 'object') e.placedPath = expected; // there: another try would add a second copy
+    throw e;
+  }
   // A cvissue:<id> row IS a specific ComicVine issue — pass that identity through
   // so the index links this file authoritatively (a release's embedded ComicInfo
   // can carry a wrong number, which would mislead the number-based relink).
@@ -309,7 +386,10 @@ export async function finishImport(db, { issue, ic, fetched, source, onProgress 
   // round its retry loop, which would fetch and place a second copy.
   try {
     setIssueStatus(db, issue.id, 'done', { filePath: result.path });
-    try { await indexDownloadedFile(db, { path: result.path, seriesId: issue.series_id, issueId: issue.id, cvId: ic.series?.cv_id, cvIssueId }); }
+    // checked: the new file was opened and found good, so the download itself is
+    // no longer needed.
+    result.checked = false;
+    try { result.checked = await indexDownloadedFile(db, { path: result.path, seriesId: issue.series_id, issueId: issue.id, cvId: ic.series?.cv_id, cvIssueId, original: result.original }); }
     catch (e) { console.warn('index downloaded file failed', result.path, e?.message || e); }
     await takeCleanName(db, result);
     recordImport(db, { seriesId: issue.series_id, seriesTitle: ic.seriesTitle, issueTitle: issue.title, issueNumber: issue.issue_number, cvIssueId, source, path: result.path });
@@ -440,7 +520,7 @@ export async function runQueue({ db, onProgress = () => {}, concurrency = config
           // A source can mark an error fatal-for-this-issue (err.noRetry) when
           // retrying can't help — e.g. AirDC++ has the file on disk but we
           // can't locate it, so re-searching just loops. Stop the flicker.
-          if (err?.noRetry) break;
+          if (err?.noRetry || /too large to unpack/.test(String(err?.message))) break;
           await sleep(config.actionDelayMs * attempt * 2);
         }
       }

@@ -22,8 +22,10 @@ const listen = (app) => new Promise((res) => { const s = app.listen(0, () => res
 // accepted: anything but 413 means the parser let it through.
 async function post(base, bytes) {
   const events = [];
-  while (JSON.stringify(events).length < bytes) {
-    events.push({ start_time: 1761700000 + events.length * 60, duration: 45, page: events.length, pages: 300 });
+  for (let size = 2; size < bytes;) {
+    const e = { start_time: 1761700000 + events.length * 60, duration: 45, page: events.length, pages: 300 };
+    size += JSON.stringify(e).length + (events.length ? 1 : 0);
+    events.push(e);
   }
   const r = await fetch(`${base}/api/auth/login`, {
     method: 'POST', headers: { 'content-type': 'application/json' },

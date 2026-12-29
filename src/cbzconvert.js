@@ -9,6 +9,8 @@
 import path from 'node:path';
 import zlib from 'node:zlib';
 import JSZip from 'jszip';
+import { entryReader, readText, totalFor, MAX_TEXT_BYTES, MAX_PAGE_BYTES, matchesChecksum } from './zipread.js';
+import { load } from 'cheerio';
 import { PDFDocument, PDFName, PDFDict, PDFArray, PDFRawStream, PDFNumber, decodePDFRawStream } from 'pdf-lib';
 
 const MAX_BYTES = 512 * 1024 * 1024; // pdf-lib parses in memory
@@ -80,26 +82,89 @@ function imageFile(doc, s) {
   if (!channels) return { reason: 'image colour space is not RGB or grayscale' };
   const width = d.get(PDFName.of('Width'))?.asNumber?.(), height = d.get(PDFName.of('Height'))?.asNumber?.();
   if (!width || !height) return { reason: 'image has no size' };
+  const size = width * height * channels;
+  if (size > MAX_PAGE_BYTES || !unpacksWithin(s, size + height)) return { reason: 'image data does not match its size' }; // + a predictor byte per row
   let pixels;
   try { pixels = decodePDFRawStream(s).decode(); } catch (e) { return { reason: `image could not be decoded (${e?.message || e})` }; }
-  if (pixels.length !== width * height * channels) return { reason: 'image data does not match its size' };
+  if (pixels.length !== size) return { reason: 'image data does not match its size' };
   return { ext: 'png', buffer: encodePng({ width, height, channels, pixels }) };
 }
-// Does the page's content stream draw text? Strings are blanked first so a
-// quote inside one is not read as the ' or " operator.
-function drawsText(doc, page) {
-  const c = page.node.Contents();
-  if (!c) return false;
-  const refs = c instanceof PDFArray ? c.asArray() : [c];
-  for (const r of refs) {
-    const s = r instanceof PDFRawStream ? r : doc.context.lookup(r);
-    if (!(s instanceof PDFRawStream)) return true; // cannot tell: assume content we would lose
-    let txt;
-    try { txt = Buffer.from(decodePDFRawStream(s).decode()).toString('latin1'); } catch { return true; }
-    const stripped = txt.replace(/\\[()\\]/g, '').replace(/\([^)]*\)/g, '()').replace(/<[0-9a-fA-F\s]*>/g, '<>');
-    if (/(^|[\s\]>)])(Tj|TJ|'|")(?=\s|$)/.test(stripped)) return true;
+// Is this stream no larger than `max` once unpacked? pdf-lib has no limit of
+// its own, so anything but plain Flate counts as unknown.
+function unpacksWithin(s, max) {
+  const filters = filtersOf(s.dict);
+  if (!filters.length) return s.contents.length <= max;
+  if (filters.length !== 1 || filters[0] !== 'FlateDecode') return false;
+  try { zlib.inflateSync(s.contents, { maxOutputLength: max }); return true; }
+  catch (e) { return e?.code !== 'ERR_BUFFER_TOO_LARGE'; } // damaged: the decoder decides
+}
+// The operators of a content stream, in order. Strings, names, numbers and
+// comments are passed over by PDF's own rules, so "f%x" is an f and "(f)" is
+// not. Null when it does not parse.
+const TOKEN = /%[^\r\n]*|<<|>>|<[0-9A-Fa-f\s]*>|\/[^\s()<>[\]{}/%]*|[[\]{}]|[^\s()<>[\]{}/%]+|\(/y;
+function operators(src) {
+  const ops = [];
+  for (let i = 0; i < src.length;) {
+    if (/\s|\0/.test(src[i])) { i++; continue; }
+    TOKEN.lastIndex = i;
+    const t = TOKEN.exec(src)?.[0];
+    if (!t) return null;
+    i += t.length;
+    if (t === '(') {
+      let depth = 1;
+      for (; i < src.length && depth; i++) {
+        if (src[i] === '\\') i++;
+        else if (src[i] === '(') depth++;
+        else if (src[i] === ')') depth--;
+      }
+      if (depth) return null;
+    } else if (/^[A-Za-z'"]/.test(t)) {
+      ops.push(t);
+      if (t === 'BI') return ops; // an inline image: its data is not tokens
+    }
   }
-  return false;
+  return ops;
+}
+// Notes, stamps and form fields are drawn over the page from outside its
+// content. Only a plain link shows nothing worth keeping.
+function hasAnnotations(doc, page) {
+  try {
+    const list = doc.context.lookup(page.node.get(PDFName.of('Annots')));
+    if (!list) return false;
+    return list.asArray().some((ref) => {
+      const a = doc.context.lookup(ref);
+      return !['Link', 'Popup'].includes(nameOf(a.get(PDFName.of('Subtype')))) || !!a.get(PDFName.of('AP'));
+    });
+  } catch { return true; } // cannot tell
+}
+// What the page's content stream shows besides its one image: 'text',
+// 'drawing', or null for nothing.
+const TEXT_OPS = new Set(['Tj', 'TJ', "'", '"']);
+const PAINT_OPS = new Set(['S', 's', 'F', 'f', 'f*', 'B', 'B*', 'b', 'b*', 'sh', 'BI']);
+function extraContent(doc, page, budget) {
+  if (hasAnnotations(doc, page)) return 'annotation';
+  const c = page.node.Contents();
+  if (!c) return 'no visible image';
+  let text = '', joined = '';
+  for (const r of c instanceof PDFArray ? c.asArray() : [c]) {
+    const s = r instanceof PDFRawStream ? r : doc.context.lookup(r);
+    if (!(s instanceof PDFRawStream) || !unpacksWithin(s, Math.min(MAX_TEXT_BYTES, budget.left))) return 'text'; // cannot tell: assume content we would lose
+    try {
+      // One stream can be named hundreds of times, so all of them share a budget.
+      const part = Buffer.from(decodePDFRawStream(s).decode()).toString('latin1');
+      budget.left -= part.length + 1024;
+      if (budget.left < 0) return 'text';
+      text += `${part}\n`;
+      joined += part;
+    } catch { return 'text'; }
+  }
+  const ops = operators(text); // the streams of a page are one, whatever token they were cut at
+  // Some readers put them together with nothing in between, which can make an
+  // operator out of two halves.
+  const also = operators(joined) || [];
+  if (!ops || [...ops, ...also].some((o) => TEXT_OPS.has(o))) return 'text';
+  if ([...ops, ...also].some((o) => PAINT_OPS.has(o))) return 'drawing';
+  return ops.filter((o) => o === 'Do').length === 1 ? null : 'no visible image';
 }
 
 /** Copy a one-image-per-page PDF's images into a CBZ. Resolves to
@@ -113,6 +178,8 @@ export async function pdfToCbz(bytes) {
   } catch (e) { return { reason: `unreadable PDF (${e?.message || e})` }; }
   if (!pages.length) return { reason: 'no pages' };
   const out = new JSZip();
+  const budget = { left: 8 * MAX_TEXT_BYTES };
+  let room = totalFor(bytes.length); // for the pages taken out: one image can be on every page
   for (let i = 0; i < pages.length; i++) {
     const page = pages[i];
     const res = page.node.Resources();
@@ -128,45 +195,83 @@ export async function pdfToCbz(bytes) {
       }
     }
     if (images.length !== 1) return { reason: `page ${i + 1} has ${images.length} images, not one` };
-    if (drawsText(doc, page)) return { reason: `page ${i + 1} has text over the image` };
+    const extra = extraContent(doc, page, budget);
+    if (extra) return { reason: extra === 'text' ? `page ${i + 1} has text over the image` : extra === 'annotation' ? `page ${i + 1} has annotations over the image` : extra === 'drawing' ? `page ${i + 1} has drawn content, not one image` : `page ${i + 1} does not show its image once` };
     const img = imageFile(doc, images[0]);
     if (!img.buffer) return { reason: `page ${i + 1}: ${img.reason}` };
+    if ((room -= img.buffer.length) < 0) return { reason: 'its pages unpack to more than a comic of this size holds' };
     out.file(pageName(i + 1, pages.length, img.ext), img.buffer);
   }
   return { buffer: await out.generateAsync(STORE), pages: pages.length };
 }
 
 // ---------------------------------------------------------------- EPUB
-const attr = (tag, name) => { const m = tag.match(new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"|\\b${name}\\s*=\\s*'([^']*)'`, 'i')); return m ? (m[1] ?? m[2]) : null; };
+// Attribute by attribute, so data-src is not src and a value is never a name.
+const attr = (tag, name) => {
+  for (const [, k, a, b] of tag.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (k.toLowerCase() === name) return a ?? b;
+  return null;
+};
+// The pictures an XHTML page shows, by address ('' for one without).
+function pageImages(html) {
+  const out = [];
+  const walk = (nodes) => {
+    for (const n of nodes || []) {
+      const tag = String(n.name || '').toLowerCase().replace(/^.*:/, '');
+      const a = n.attribs || {};
+      if (tag === 'img') out.push(a.src || '');
+      else if (tag === 'image') out.push(a.href || a['xlink:href'] || Object.entries(a).find(([k]) => /:href$/.test(k))?.[1] || '');
+      if (n.type !== 'comment') walk(n.children);
+    }
+  };
+  walk(load(html, { xml: true }).root()[0].children);
+  return out;
+}
 const join = (dir, rel) => path.posix.normalize(path.posix.join(dir, rel)).replace(/^\.\//, '');
+// "%" is also a plain character in a file name.
+const unescape = (s) => { try { return decodeURI(s); } catch { return s; } };
+// Words on an XHTML page, outside its head, scripts and comments.
+const hasWords = (html) => /[\p{L}\p{N}]/u.test(html.replace(/<!--[\s\S]*?-->/g, '').replace(/<(head|script|style|title|desc|metadata)\b[\s\S]*?<\/\1\s*>/gi, '')
+  .replace(/<\?[\s\S]*?\?>|<!\[CDATA\[|\]\]>|<!DOCTYPE[^>]*>/gi, '').replace(/<(?:"[^"]*"|'[^']*'|[^<>"'])*>/g, '').replace(/&(?:nbsp|#160|#xa0);/gi, ''));
+// Other things a page can show: SVG shapes, embedded objects, pictures set in styles.
+const DRAWN = /<(?:[\w-]+:)?(?:path|polygon|polyline|line|circle|ellipse|rect|use|object|embed|iframe|canvas|video|picture)\b|background(?:-image)?\s*:[^;"'}]*url\(/i;
+// The same from a style sheet, which can also put a picture there as content.
+const STYLED = /(?:background(?:-image)?|border-image(?:-source)?|list-style(?:-image)?|content)\s*:[^;}]*url\(|content\s*:\s*(?:&quot;|["'])[^"']*[\p{L}\p{N}]/iu;
 const IMG = /\.(jpe?g|png|gif|webp)$/i;
 
 /** Is this zip an EPUB? (A fixed-layout EPUB sniffs as a plain zip.) */
 export async function isEpub(bytes) {
+  // Names are stored plain, so most files are ruled out without opening them.
+  if (!bytes.includes('META-INF/container.xml') && !bytes.includes('application/epub+zip')) return false;
   const zip = await JSZip.loadAsync(bytes).catch(() => null);
   if (!zip) return false;
   if (zip.file('META-INF/container.xml')) return true;
   const mt = zip.file('mimetype');
-  return !!mt && /^application\/epub\+zip/.test(await mt.async('string'));
+  return !!mt && /^application\/epub\+zip/.test(await readText(mt, 1024).catch(() => ''));
 }
 
 /** Copy a fixed-layout EPUB's page images, in spine order, into a CBZ.
  *  Resolves to { buffer, pages } or { reason }. */
 export async function epubToCbz(bytes) {
+  try { return await epubPages(bytes); }
+  catch (e) { return { reason: String(e?.message || e) }; } // damaged, or too large to unpack
+}
+async function epubPages(bytes) {
   const zip = await JSZip.loadAsync(bytes).catch(() => null);
   if (!zip) return { reason: 'not a zip' };
+  const read = entryReader({ total: totalFor(bytes.length) });
+  const text = async (f) => (await read(f, MAX_TEXT_BYTES)).toString('utf8');
   const container = zip.file('META-INF/container.xml');
   if (!container) return { reason: 'no META-INF/container.xml' };
-  const rootfile = (await container.async('string')).match(/<rootfile\b[^>]*>/i);
+  const rootfile = (await text(container)).match(/<rootfile\b[^>]*>/i);
   const opfPath = rootfile ? attr(rootfile[0], 'full-path') : null;
   const opfFile = opfPath && zip.file(opfPath);
   if (!opfFile) return { reason: 'package document missing' };
   const opfDir = opfPath.includes('/') ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1) : '';
-  const opf = await opfFile.async('string');
+  const opf = await text(opfFile);
   const manifest = new Map();
   for (const m of opf.matchAll(/<item\b[^>]*>/gi)) {
     const id = attr(m[0], 'id'), href = attr(m[0], 'href');
-    if (id && href) manifest.set(id, { path: join(opfDir, decodeURI(href)), type: attr(m[0], 'media-type') || '', props: attr(m[0], 'properties') || '' });
+    if (id && href) manifest.set(id, { path: join(opfDir, unescape(href)), type: attr(m[0], 'media-type') || '', props: attr(m[0], 'properties') || '' });
   }
   const spine = [...opf.matchAll(/<itemref\b[^>]*>/gi)].map((m) => attr(m[0], 'idref')).filter(Boolean);
   if (!spine.length) return { reason: 'empty spine' };
@@ -178,12 +283,21 @@ export async function epubToCbz(bytes) {
     if (/\bnav\b/.test(item.props)) continue; // the table of contents is not a page
     const f = zip.file(item.path);
     if (!f) return { reason: `${item.path} is missing from the archive` };
-    const html = await f.async('string');
-    const imgs = [...html.matchAll(/<(?:img|image)\b[^>]*?\b(?:src|xlink:href|href)\s*=\s*"([^"]+)"/gi)].map((m) => decodeURI(m[1]));
+    const html = await text(f);
+    // Every picture, however it is written; one without an address counts too.
+    const body = html.replace(/<!--[\s\S]*?-->/g, '');
+    const imgs = pageImages(html).map(unescape);
+    if (DRAWN.test(body) || STYLED.test((body.match(/<style\b[\s\S]*?<\/style\s*>|\bstyle\s*=\s*(?:"[^"]*"|'[^']*')/gi) || []).join('\n'))) return { reason: `${item.path} has drawn content beside the image` };
     if (imgs.length !== 1) return { reason: `${item.path} has ${imgs.length} images, not one` };
+    if (hasWords(html)) return { reason: `${item.path} has text beside the image` };
     pages.push(join(path.posix.dirname(item.path), imgs[0]));
   }
   if (!pages.length) return { reason: 'no page images' };
+  const sheets = new Set([...manifest.values()].filter((i) => /^text\/css/i.test(i.type)).map((i) => i.path));
+  for (const f of Object.values(zip.files)) {
+    if (f.dir || !(sheets.has(f.name) || /\.css$/i.test(f.name))) continue;
+    if (STYLED.test((await text(f)).replace(/\/\*[\s\S]*?\*\//g, ''))) return { reason: `${f.name} adds content to the pages` };
+  }
   const out = new JSZip();
   for (let i = 0; i < pages.length; i++) {
     const p = pages[i];
@@ -191,7 +305,10 @@ export async function epubToCbz(bytes) {
     if (!ext) return { reason: `${p} is not a page image` };
     const f = zip.file(p);
     if (!f) return { reason: `${p} is missing from the archive` };
-    out.file(pageName(i + 1, pages.length, ext.toLowerCase().replace('jpeg', 'jpg')), await f.async('nodebuffer'));
+    const page = await read(f);
+    // The new archive gets checksums of its own, which would hide the damage.
+    if (!matchesChecksum(f, page)) return { reason: `${p} is damaged` };
+    out.file(pageName(i + 1, pages.length, ext.toLowerCase().replace('jpeg', 'jpg')), page);
   }
   return { buffer: await out.generateAsync(STORE), pages: pages.length };
 }

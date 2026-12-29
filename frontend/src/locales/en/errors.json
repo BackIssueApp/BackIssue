@@ -213,5 +213,13 @@
   "srvMetadataServiceRateLimitReachedHttp": "Metadata service rate limit reached (HTTP {detail}",
   "srvSeriesNotInThatMetadataSource": "This series is not in that metadata source, so it cannot be refreshed from there",
   "srvIssueNotInThatMetadataSource": "This issue is not in that metadata source",
-  "srvResultHasNoDownloadLink": "the result has no download link (downloadUrl or nzbUrl)"
+  "srvResultHasNoDownloadLink": "the result has no download link (downloadUrl or nzbUrl)",
+  "srvPdfHasNoPages": "the PDF has no pages",
+  "srvPdfIncomplete": "incomplete PDF: the end of the file is missing",
+  "srvEntryTooLargeToUnpack": "a file inside the archive is too large to unpack: {detail}",
+  "srvPackHadNoComics": "no comic files found in the finished download, so it was left in the client",
+  "srvPackPartlyImported": "not everything was imported, so the download was left in the client: {detail}",
+  "srvPackNoComicsInDownload": "no comic files found in the finished download",
+  "srvPackRestKept": "not everything was imported, so the download was kept: {detail}",
+  "srvCorruptArchive": "corrupt archive: {detail}"
 }

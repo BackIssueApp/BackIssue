@@ -23,6 +23,7 @@ const DEVELOPER_ONLY = new Set([
   'registerSource: a source needs an id', 'registerLibraryType: a type needs an id',
   'defineSource: a source needs an id (letters, digits, underscore)', 'defineSource({detail}',
   'external identity requires provider and subject',
+  'not an nzbget id: {detail}', 'nzbget did not remove download {detail}', // logged only
 ]);
 
 function serverMessages() {

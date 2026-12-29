@@ -46,7 +46,8 @@ test('monitor: a completed 0-Day pack imports the missing collection issue', asy
   // Seed the owned file in a real tmpdir — imports land next to it (a fake
   // '/lib' path sprayed output into the filesystem root / EACCES'd on CI).
   const seedLib = await fs.mkdtemp(path.join(os.tmpdir(), 'seedlib-'));
-  upsertLibraryFile(db, { path: path.join(seedLib, 's1.cbz'), dir: seedLib, name: 's1.cbz', size: 1, mtime: 1, valid: 1, series_id: saga });
+  await cbz(path.join(seedLib, 's1.cbz'));
+  upsertLibraryFile(db, { path: path.join(seedLib, 's1.cbz'), dir: seedLib, name: 's1.cbz', size: (await fs.stat(path.join(seedLib, 's1.cbz'))).size, mtime: 1, valid: 1, series_id: saga });
   linkFileCvIssue(db, path.join(seedLib, 's1.cbz'), 1);
   const hash = 'abcdef0123456789abcdef0123456789abcdef01';
   recordGrab(db, { source: 'torrent', client: 'qbittorrent', downloadId: hash, category: 'bc', title: '0-Day Week of 2026.06.24', kind: 'pack', seriesId: null });

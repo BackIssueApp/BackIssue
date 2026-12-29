@@ -8,6 +8,28 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Finished packs are no longer deleted before everything in them is imported.** When files in a
+  pack fail to import, or the folder turns out to be empty, the download stays in your download
+  client and the history says why.
+- **A download that was cut short no longer replaces a good copy.** A PDF missing its end is refused,
+  and so is a release whose book can't be opened and that only has a cover picture beside it.
+- **The right file for the right issue.** When a client reports a path the app can't find, it no
+  longer picks up another download from the same folder. If the file's own metadata names a different
+  book, your older copy is kept.
+- Two downloads that finish at the same moment with the same file name no longer overwrite each other.
+- Weekly packs pick the series whose year matches when several share a name. They leave out issues you
+  switched off, and the earlier issues of a series set to new issues only.
+- A download that is missing from the client for a moment is no longer marked as failed.
+- NZBGet: finished downloads are now removed as intended.
+- Libraries that keep metadata beside the file keep the original .cbr.
+- An EPUB that can't be converted is refused instead of being saved under a .cbz name.
+- Converting to CBZ no longer drops parts of a page. An EPUB page with words beside its picture, or a
+  PDF page with drawings over it, is left as it is. A "%" in an EPUB file name no longer stops it.
+- A downloaded archive that would unpack to an enormous size is refused instead of using up the
+  server's memory.
+
 ## [0.9.51] — 2026-12-28
 
 ### Fixed

@@ -134,9 +134,9 @@ test('importCompleted: a ZIP mislabeled as .cbr is imported by its real format',
 test('importCompleted: every archive damaged but loose pages present → pages win', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usimport-'));
   fs.writeFileSync(path.join(dir, 'broken.cbr'), Buffer.from('Rar!\x1a\x07\x00garbage'));
-  fs.writeFileSync(path.join(dir, 'page1.jpg'), Buffer.from('img'));
+  for (let i = 1; i <= 5; i++) fs.writeFileSync(path.join(dir, `page${i}.jpg`), Buffer.from('img'));
   const r = await importCompleted(dir, 'X');
-  assert.equal(r.format, 'cbz'); // packed from the loose page
+  assert.equal(r.format, 'cbz'); // packed from the loose pages
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

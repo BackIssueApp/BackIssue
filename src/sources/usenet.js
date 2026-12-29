@@ -7,13 +7,17 @@ import { resolveIndexers, indexersManaged } from '../indexerproviders.js';
 import { makeNzbClient } from '../nzbclients.js';
 import { loadReleaseBlacklist, normReleaseTitle } from '../db.js';
 import { normalizeNumber } from '../matcher.js';
-import { cbrBufferToCbz, sniffFormat } from '../archive.js';
+import { cbrBufferToCbz, sniffFormat, verifyArchive, readArchiveInfo } from '../archive.js';
+import { findReportedPath } from '../paths.js';
 import { isBookContext, findBookRelease } from './books.js';
 import { epubToCbz } from '../cbzconvert.js';
 import config from '../config.js';
 
 export const COMIC_EXT = new Set(['.cbz', '.cbr', '.pdf', '.zip', '.rar', '.epub']);
 const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp)$/i;
+// Pictures that come with a release without being its pages.
+const NOT_A_PAGE = /^(?:cover|folder|front|back|poster|thumb(?:nail)?|banner|sample|proof)s?\d*\.[a-z]+$/i;
+const MIN_LOOSE_PAGES = 5; // next to a book file that would not open, fewer pictures than this are not the comic
 
 // Normalize a series name for exact comparison: lowercase, & → and, drop a
 // leading "the", collapse everything non-alphanumeric. So "The Amazing
@@ -244,14 +248,15 @@ export function manualQueries(ctx) {
 }
 
 // Recursively list every file under a directory (the client may extract into
-// nested subfolders).
-export async function walkFiles(dir) {
+// nested subfolders). Folders that can't be read are left out, and added to
+// `unread` when the caller wants to know.
+export async function walkFiles(dir, unread = []) {
   const out = [];
   let entries;
-  try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return out; }
+  try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { unread.push(dir); return out; }
   for (const e of entries) {
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) out.push(...await walkFiles(full));
+    if (e.isDirectory()) out.push(...await walkFiles(full, unread));
     else out.push(full);
   }
   return out;
@@ -261,18 +266,14 @@ export async function walkFiles(dir) {
 // folder (usenet, multi-file torrents) or a single file (single-file torrents).
 // Returns { buffer|srcPath, format }. A .cbr is converted to CBZ in memory; a
 // release of loose page images (no archive at all) is packed into a CBZ so it
-// imports and tags like any other.
-async function importCompleted(srcPath, name) {
-  let root = srcPath;
-  let st = await fs.stat(root).catch(() => null);
-  if (!st) {
-    // The client reported a file we can't see — typically a non-ASCII name
-    // ("Blüdwire") that came back mangled across a network mount. The job's
-    // folder is still there, so look inside it instead of giving up.
-    const parent = path.dirname(srcPath);
-    const pst = await fs.stat(parent).catch(() => null);
-    if (pst?.isDirectory()) { root = parent; st = pst; }
-  }
+// imports and tags like any other. `keepRar`: hand a readable .cbr over as it
+// is (its library keeps metadata beside the file and never rewrites it).
+async function importCompleted(srcPath, name, { keepRar = false } = {}) {
+  // The client may report a name we can't see, typically a non-ASCII one
+  // ("Blüdwire") mangled across a network mount. Take the file or folder that
+  // is plainly the same one, never whatever else is in the shared folder.
+  const root = await findReportedPath(srcPath, name) || srcPath;
+  const st = await fs.stat(root).catch(() => null);
   const files = !st ? [] : st.isFile() ? [root] : await walkFiles(root);
   if (!files.length) throw new Error(`can't read completed download ${srcPath} for "${name}"`);
 
@@ -291,7 +292,7 @@ async function importCompleted(srcPath, name) {
   // the real comic must not fail the import. The format comes from the file's
   // BYTES, not its extension (a ZIP posted as ".cbr" fed to the RAR extractor is
   // a guaranteed "damaged archive" error).
-  let lastErr = null;
+  let lastErr = null, unchecked = null; // unchecked: too large to look inside, so only when nothing else will do
   for (const [ci, comic] of candidates.entries()) {
     try {
       const ext = path.extname(comic).toLowerCase();
@@ -307,20 +308,39 @@ async function importCompleted(srcPath, name) {
         ?? (ext === '.pdf' ? 'pdf' : (ext === '.cbz' || ext === '.zip') ? 'cbz' : 'cbr');
       if (fmt === 'pdf') return { srcPath: comic, format: 'pdf' };
       if (fmt === 'cbz') return { srcPath: comic, format: 'cbz' };
+      // (An archive around another one is unwrapped below.)
+      if (keepRar && (await readArchiveInfo(comic)).pageCount !== 0) {
+        const check = await verifyArchive(comic); // unpacks every page, as converting would
+        if (!check.ok) throw new Error(check.error);
+        if (check.skipped) { unchecked ??= { srcPath: comic, format: 'cbr' }; continue; }
+        return { srcPath: comic, format: 'cbr', verified: true };
+      }
       // RAR → convert to CBZ so it can be tagged uniformly
-      return { buffer: await cbrBufferToCbz(await fs.readFile(comic)), format: 'cbz' };
+      try { return { buffer: await cbrBufferToCbz(await fs.readFile(comic)), format: 'cbz' }; }
+      catch (e) {
+        // Too large to unpack here: file it as the .cbr it is.
+        if (/too large to convert/i.test(String(e?.message))) { unchecked ??= { srcPath: comic, format: 'cbr' }; continue; }
+        throw e;
+      }
     } catch (e) {
       lastErr = e;
       console.warn(`usenet import: "${path.basename(comic)}" unusable (${e?.message || e})${ci < candidates.length - 1 ? ' — trying the next candidate' : ' — no other candidates'}`);
     }
   }
 
+  if (unchecked) return unchecked;
+
   // No (usable) archive — some releases are just the loose page images. Pack
   // them into a CBZ, renamed to a zero-padded index (natural-sorted) so readers
   // show them in order regardless of the original file names.
   const images = files.filter((f) => IMG_EXT.test(f))
     .sort((a, b) => path.basename(a).localeCompare(path.basename(b), undefined, { numeric: true, sensitivity: 'base' }));
-  if (images.length) {
+  // A lone cover or a sample beside a book that would not open is not a comic:
+  // filing it would mark the issue as owned.
+  const pages = images.filter((f) => !NOT_A_PAGE.test(path.basename(f))).length;
+  // Beside an EPUB, pictures are previews of it, however many there are.
+  const book = candidates.some((f) => /\.epub$/i.test(f));
+  if (!book && pages >= (candidates.length ? MIN_LOOSE_PAGES : 1)) {
     const zip = new JSZip();
     let n = 0;
     for (const img of images) zip.file(String(++n).padStart(3, '0') + path.extname(img).toLowerCase(), await fs.readFile(img));

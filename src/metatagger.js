@@ -3,7 +3,8 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { getCvIssue, getCvSeries, setCvIssueDetail, getLibraryFile } from './db.js';
 import { logWarn } from './logstore.js';
-import { convertCbrToCbz, sidecarPath } from './archive.js';
+import { convertCbrToCbz, sidecarPath, tempNameFor } from './archive.js';
+import { keepPacked } from './zipread.js';
 import { writeComicInfoInPlace } from './cbzTag.js';
 import { normalizeNumber } from './matcher.js';
 import { isMintedId } from './metron.js';
@@ -185,7 +186,7 @@ export async function tagCbzBuffer(buffer, xml) {
     if (/(^|\/)comicinfo\.xml$/i.test(name)) zip.remove(name);
   }
   zip.file('ComicInfo.xml', xml);
-  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  return keepPacked(zip).generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
 // Write ComicInfo.xml into a CBZ on disk. Normally only the zip's tail is
@@ -213,9 +214,9 @@ export async function writeComicInfo(cbzPath, xml) {
 // which is the whole point (torrent/DC-share users keep seeding).
 export async function writeSidecar(archivePath, xml) {
   const dest = sidecarPath(archivePath);
-  const tmp = path.join(path.dirname(dest), `.tag-${process.pid}-${path.basename(dest)}`);
-  await fs.writeFile(tmp, xml, 'utf8');
-  await fs.rename(tmp, dest);
+  const tmp = tempNameFor(dest); // short: the comic's own name may be as long as names can be
+  try { await fs.writeFile(tmp, xml, 'utf8'); await fs.rename(tmp, dest); }
+  catch (e) { await fs.rm(tmp, { force: true }).catch(() => {}); throw e; }
   return dest;
 }
 

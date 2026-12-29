@@ -213,5 +213,13 @@
   "srvMetadataServiceRateLimitReachedHttp": "已达到元数据服务的请求上限 (HTTP {detail}",
   "srvSeriesNotInThatMetadataSource": "该系列不在那个元数据来源中，因此无法从那里刷新",
   "srvIssueNotInThatMetadataSource": "该期刊不在那个元数据来源中",
-  "srvResultHasNoDownloadLink": "该结果没有下载链接（downloadUrl 或 nzbUrl）"
+  "srvResultHasNoDownloadLink": "该结果没有下载链接（downloadUrl 或 nzbUrl）",
+  "srvPdfHasNoPages": "该 PDF 没有页面",
+  "srvPdfIncomplete": "PDF 不完整：文件末尾缺失",
+  "srvEntryTooLargeToUnpack": "压缩包内的文件过大，无法解压：{detail}",
+  "srvPackHadNoComics": "已完成的下载中没有找到漫画文件，因此保留在客户端中",
+  "srvPackPartlyImported": "并非所有文件都已导入，因此下载保留在客户端中：{detail}",
+  "srvPackNoComicsInDownload": "已完成的下载中没有找到漫画文件",
+  "srvPackRestKept": "并非所有文件都已导入，因此保留了下载：{detail}",
+  "srvCorruptArchive": "压缩包已损坏：{detail}"
 }

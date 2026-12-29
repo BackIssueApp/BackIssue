@@ -13,10 +13,11 @@ import { makeTorrentClient } from './torrentclients.js';
 import { importCompleted } from './sources/usenet.js';
 import { buildIssueContext, finishImport } from './downloader.js';
 import { makeCvClient } from './cv.js';
-import { processPack } from './pack.js';
+import { processPack, packLeftovers } from './pack.js';
 import { refreshCvVolume } from './cvmatch.js';
 import { startJob } from './jobs.js';
 
+const MISSING_GRACE_MS = 5 * 60_000;
 const grabbedAtMs = (s) => Date.parse(String(s).replace(' ', 'T') + 'Z');
 
 // Remove a finished/failed download from its client, deleting the files. Logs
@@ -34,10 +35,10 @@ async function cleanup(client, downloadId, why, grabId) {
 // Import a finished pack: post-process its folder, importing every wanted, still-
 // missing issue. A per-series pack (series_id set) forces one volume; a 0-day pack
 // (series_id null) matches across the whole collection. Left in the client to seed.
-async function handlePackGrab({ db, grab, item, client, policy, source, cvClient, onProgress, now, record = () => {} }) {
+async function handlePackGrab({ db, grab, item, client, policy, source, cvClient, onProgress, now, lost, record = () => {} }) {
   try {
     if (!item) {
-      if (now() - grabbedAtMs(grab.grabbed_at) > policy.timeoutMs) {
+      if (lost(grab, policy)) {
         setGrabStatus(db, grab.id, 'failed', { error: 'pack not found on client before timeout' });
         onProgress({ event: 'pack-failed', source, title: grab.title, seriesId: grab.series_id ?? null, error: 'download disappeared' });
       }
@@ -69,9 +70,21 @@ async function handlePackGrab({ db, grab, item, client, policy, source, cvClient
         });
       } catch (e) { job.fail(e); throw e; }
       job.finish({ imported: summary.imported, skipped: summary.skipped, unmatched: summary.unmatched, failed: summary.failed });
-      setGrabStatus(db, grab.id, 'imported', { importedAt: new Date(now()).toISOString() });
+      const rest = packLeftovers(summary, !!grab.series_id);
+      const kept = !summary.total || rest.left > 0;
+      const why = !summary.total ? 'no comic files found in the finished download, so it was left in the client'
+        : rest.left ? `not everything was imported, so the download was left in the client: ${rest.why}` : null;
+      if (rest.nothing) {
+        // The weekly task fetches a pack again unless it is on record as handled,
+        // and the same files would fail the same way every time.
+        setGrabStatus(db, grab.id, grab.series_id ? 'failed' : 'imported', { error: why });
+        onProgress({ event: 'pack-failed', source, title: grab.title, seriesId: grab.series_id ?? null, error: why });
+        return;
+      }
+      setGrabStatus(db, grab.id, 'imported', { importedAt: new Date(now()).toISOString(), error: why });
+      if (kept) console.warn(`download monitor: pack "${grab.title}": ${why}`);
       onProgress({ event: 'pack-done', source, title: grab.title, seriesId: grab.series_id ?? null, summary });
-      if (policy.removeOnDone) await cleanup(client, grab.download_id, 'done', grab.id);
+      if (policy.removeOnDone && !kept) await cleanup(client, grab.download_id, 'done', grab.id);
     }
   } catch (e) {
     setGrabStatus(db, grab.id, 'failed', { error: String(e?.message || e) });
@@ -85,7 +98,7 @@ async function handlePackGrab({ db, grab, item, client, policy, source, cvClient
 // mediadownload.js) has no issue: on completion the file goes to the plugin
 // that owns the library type, and the asker hears about it through the media
 // listeners. Failures blacklist the release on usenet just like an issue's.
-async function handleMediaGrab({ db, grab, item, client, policy, source, onProgress, now, record = () => {} }) {
+async function handleMediaGrab({ db, grab, item, client, policy, source, onProgress, now, lost, record = () => {} }) {
   const p = grabPayload(grab);
   const base = { type: p.type, libraryId: p.libraryId, ref: grab.ref, title: p.title || grab.title, source };
   const fail = async (error, { blacklist = false, cleanup: doCleanup = false } = {}) => {
@@ -100,7 +113,7 @@ async function handleMediaGrab({ db, grab, item, client, policy, source, onProgr
   };
   try {
     if (!item) {
-      if (now() - grabbedAtMs(grab.grabbed_at) > policy.timeoutMs) await fail('not found on client before timeout');
+      if (lost(grab, policy)) await fail('not found on client before timeout');
       return;
     }
     if (item.state === 'downloading') { record(grab.id, { state: 'downloading', progress: item.progress || 0, seeders: item.seeders }); return; }
@@ -163,6 +176,19 @@ export function createDownloadMonitor({ db, onProgress = () => {}, now = () => D
   // removed), warn ONCE instead of every tick, and once the outage outlives the
   // source's timeout, fail its active grabs rather than spinning forever.
   const outages = new Map(); // source → since-ts
+  // A client's list can lack a download for one poll (it is moving from the
+  // queue to the history, or the client just restarted). It is given up only
+  // when it is past its timeout AND has stayed away for a while.
+  const missingSince = new Map(); // grab id → { since, polls }
+  const lost = (grab, policy) => {
+    const m = missingSince.get(grab.id) || { since: now(), polls: 0 };
+    m.polls++;
+    missingSince.set(grab.id, m);
+    if (now() - grabbedAtMs(grab.grabbed_at) <= policy.timeoutMs) return false;
+    if (m.polls < 3 || now() - m.since < MISSING_GRACE_MS) return false;
+    missingSince.delete(grab.id);
+    return true;
+  };
 
   async function tick() {
     if (running) return;               // never let ticks overlap
@@ -214,17 +240,18 @@ export function createDownloadMonitor({ db, onProgress = () => {}, now = () => D
 
         for (const grab of sourceGrabs) {
           const item = byId.get(String(grab.download_id));
+          if (item) missingSince.delete(grab.id);
           // Pack grabs (per-series or 0-day) have no single issue — on completion
           // they post-process the whole download and import every wanted issue.
-          if (grab.kind === 'pack') { await handlePackGrab({ db, grab, item, client, policy, source, cvClient, onProgress, now, record: (id, d) => { nextPacks[id] = d; } }); continue; }
-          if (grab.kind === 'media') { await handleMediaGrab({ db, grab, item, client, policy, source, onProgress, now, record: (id, d) => { nextMedia[id] = d; } }); continue; }
+          if (grab.kind === 'pack') { await handlePackGrab({ db, grab, item, client, policy, source, cvClient, onProgress, now, lost, record: (id, d) => { nextPacks[id] = d; } }); continue; }
+          if (grab.kind === 'media') { await handleMediaGrab({ db, grab, item, client, policy, source, onProgress, now, lost, record: (id, d) => { nextMedia[id] = d; } }); continue; }
           const issue = getIssueById(db, grab.issue_id);
           if (!issue) { setGrabStatus(db, grab.id, 'orphan', { error: 'issue no longer exists' }); continue; }
           try {
             if (!item) {
               // Not on the client yet (still fetching metadata/NZB) or vanished.
               // Only give up once the whole grab has outlived the timeout.
-              if (now() - grabbedAtMs(grab.grabbed_at) > policy.timeoutMs) {
+              if (lost(grab, policy)) {
                 setGrabStatus(db, grab.id, 'failed', { error: 'not found on client before timeout' });
                 setIssueStatus(db, issue.id, 'failed', { error: `${source}: download disappeared from the client` });
                 onProgress({ event: 'failed', issue, source, error: 'download disappeared' });
@@ -260,11 +287,13 @@ export function createDownloadMonitor({ db, onProgress = () => {}, now = () => D
             if (item.state === 'done') {
               onProgress({ event: 'page', issue, source, phase: 'done', page: 100, pages: 100 });
               const ic = await buildIssueContext(db, issue, cvClient);
-              const fetched = await importCompleted(item.path, item.name || grab.title);
-              await finishImport(db, { issue, ic, fetched, source, onProgress });
+              const fetched = await importCompleted(item.path, item.name || grab.title, { keepRar: ic.tagPlacement === 'sidecar' });
+              const placed = await finishImport(db, { issue, ic, fetched, source, onProgress });
               setGrabStatus(db, grab.id, 'imported', { importedAt: new Date(now()).toISOString() });
               // Cleanup per policy (usenet: remove + delete; torrent: keep seeding).
-              if (policy.removeOnDone) await cleanup(client, grab.download_id, 'done', grab.id);
+              if (!policy.removeOnDone) continue;
+              if (placed.checked) await cleanup(client, grab.download_id, 'done', grab.id);
+              else console.warn(`download monitor: ${placed.path} is damaged or may be another book, so the download was left in the client`);
             }
           } catch (e) {
             console.warn('download monitor: import failed for grab', grab.id, e?.stack || e?.message || e);

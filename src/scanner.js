@@ -222,7 +222,7 @@ export async function importMetaForFolder(filePaths, { readInfo = readArchiveInf
 // name search. The Web tag is the CV detail URL (4050-… volume, 4000-… issue);
 // Notes carries the issue id as ComicTagger's "[CVDB123]" or Mylar/Kapowarr's
 // "Issue ID 123". Returns { cvVolumeId?, cvIssueId? } (numbers, or absent).
-function comicVineIds(ci) {
+export function comicVineIds(ci) {
   const out = {};
   const web = String(ci.web || '');
   const volM = web.match(/\/4050-(\d+)/);

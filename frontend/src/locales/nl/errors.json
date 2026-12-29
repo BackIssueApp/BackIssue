@@ -213,5 +213,13 @@
   "srvMetadataServiceRateLimitReachedHttp": "Aanvraaglimiet van de metadatadienst bereikt (HTTP {detail}",
   "srvSeriesNotInThatMetadataSource": "Deze reeks staat niet in die metadatabron en kan daar dus niet uit worden vernieuwd",
   "srvIssueNotInThatMetadataSource": "Dit nummer staat niet in die metadatabron",
-  "srvResultHasNoDownloadLink": "het resultaat heeft geen downloadlink (downloadUrl of nzbUrl)"
+  "srvResultHasNoDownloadLink": "het resultaat heeft geen downloadlink (downloadUrl of nzbUrl)",
+  "srvPdfHasNoPages": "de pdf heeft geen pagina’s",
+  "srvPdfIncomplete": "onvolledige pdf: het einde van het bestand ontbreekt",
+  "srvEntryTooLargeToUnpack": "een bestand in het archief is te groot om uit te pakken: {detail}",
+  "srvPackHadNoComics": "geen stripbestanden gevonden in de voltooide download, dus die is in de client gelaten",
+  "srvPackPartlyImported": "niet alles is geïmporteerd, dus de download is in de client gelaten: {detail}",
+  "srvPackNoComicsInDownload": "geen stripbestanden gevonden in de voltooide download",
+  "srvPackRestKept": "niet alles is geïmporteerd, dus de download is bewaard: {detail}",
+  "srvCorruptArchive": "beschadigd archief: {detail}"
 }

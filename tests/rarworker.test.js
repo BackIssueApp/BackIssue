@@ -39,7 +39,7 @@ test('PDF pages are counted across read chunks', async () => {
   padTo(CH - 6); put('/Type /Page ');      // straddles the first chunk boundary
   padTo(2 * CH - 11); put('/Type /Pages ');  // its "s" lands in the next chunk: not a page
   put('/Type/Page>>');
-  padTo(3 * CH + 100); put('/Type /Page');   // the very last bytes of the file
+  padTo(3 * CH + 80); put('startxref 9 %%EOF '); padTo(3 * CH + 100); put('/Type /Page');   // the very last bytes of the file
   const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bi-pdf-')), 'x.pdf');
   fs.writeFileSync(p, parts.join(''), 'latin1');
   assert.equal((await readArchiveInfo(p)).pageCount, 4);

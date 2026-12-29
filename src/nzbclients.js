@@ -161,8 +161,19 @@ function nzbget(config, { fetchImpl = fetch } = {}) {
       return [...out.values()];
     },
     async remove(id, { deleteFiles = true } = {}) {
-      // editqueue(Command, Offset, EditText, IDs) — HistoryFinalDelete also removes files.
-      await rpc('editqueue', [deleteFiles ? 'HistoryFinalDelete' : 'HistoryDelete', 0, '', [id]]).catch(() => {});
+      // The id comes back from our database as text; NZBGet wants integers.
+      const ids = [Number(id)];
+      if (!Number.isInteger(ids[0])) throw new Error(`not an nzbget id: ${id}`);
+      // editqueue(Command, Param, IDs) since v18; before it, an Offset came second.
+      const edit = async (command) => {
+        try { if (await rpc('editqueue', [command, '', ids])) return true; }
+        catch (e) { if (!/param/i.test(String(e?.message))) throw e; }
+        return !!(await rpc('editqueue', [command, 0, '', ids]));
+      };
+      // Finished and failed downloads are in the history, unfinished ones in the queue.
+      if (await edit(deleteFiles ? 'HistoryFinalDelete' : 'HistoryDelete').catch(() => false)) return;
+      if (await edit(deleteFiles ? 'GroupFinalDelete' : 'GroupDelete')) return;
+      throw new Error(`nzbget did not remove download ${id}`);
     },
   };
 }

@@ -4,10 +4,11 @@
 // reads as "this series, this number", with nothing unexplained in between, and
 // its tag agrees. Anything else is kept: a spare copy costs some space, a
 // deleted book is gone.
-import { getCvIssue, getIssueById, fileIssueOverridesForSeries, seriesCollectionDetail } from './db.js';
+import { getCvIssue, getCvSeries, getIssueById, fileIssueOverridesForSeries, seriesCollectionDetail } from './db.js';
 import { normalizeNumber } from './matcher.js';
 import { seriesNaming } from './cvmatch.js';
-import { withoutSeriesTitle } from './scanner.js';
+import { withoutSeriesTitle, comicVineIds } from './scanner.js';
+import { isMintedId } from './metron.js';
 import { detectEdition } from './editions.js';
 
 // The kinds of book a filename announces beyond a plain issue or volume. Words
@@ -146,11 +147,27 @@ function reader(db, seriesId) {
   };
 }
 
-const COLS = 'path, dir, name, ci_series, ci_number, ci_volume, cv_issue_id, issue_id, valid, has_metadata, page_count, size, mtime';
+const COLS = 'path, dir, name, ci_series, ci_number, ci_volume, cv_issue_id, issue_id, valid, has_metadata, page_count, size, mtime, doubtful';
 
 // Two files of one issue in one folder with the same name but for the format, or
 // the " (123)" a new download carries while the old copy still has its name.
 const twinKey = (f) => `${f.cv_issue_id}|${f.dir}|${stemOf(f.name).replace(/ \(\d+\)$/, '').toLowerCase()}`;
+
+/** Does the metadata a download came with (`info`) name another series, run or
+ *  number than the issue it was filed as? Metadata that can't be read might. */
+export function saysAnotherBook(db, row, seriesId, info) {
+  if (info.unreadable) return true;
+  const want = row?.cv_issue_id;
+  const { cvIssueId, cvVolumeId } = comicVineIds(info);
+  if (cvIssueId && want != null && !isMintedId(want) && !isMintedId(cvIssueId) && cvIssueId !== want) return true;
+  const r = reader(db, seriesId);
+  const cv = want != null && getCvSeries(db, getCvIssue(db, want)?.cv_series_id);
+  if (cvVolumeId && cv && !isMintedId(cv.comicvine_id) && !isMintedId(cvVolumeId) && cvVolumeId !== cv.comicvine_id) return true;
+  const year = String(info.series || '').match(/\(((?:19|20)\d{2})\)/)?.[1];
+  if (cv?.start_year && !r.naming.manga && [info.volume, year].some((v) => otherRun({ name: '', ci_volume: v }, { name: '', ci_volume: cv.start_year }))) return true;
+  const num = r.numberOf(row?.cv_issue_id) || (row?.issue_id != null ? normalizeNumber(getIssueById(db, row.issue_id)?.issue_number) : null);
+  return !r.tagFits({ ci_series: info.series, ci_number: info.number, ci_volume: info.volume }, num);
+}
 
 /** Older files that the freshly imported `row` replaces. `known`: the caller
  *  asked for exactly this issue, so the link is not a guess from its number. */
@@ -162,7 +179,7 @@ export function copiesReplacedBy(db, row, seriesId, { known = false } = {}) {
   const sure = known || r.byHand(row) || r.fits(row, num);
   if (!sure && row.issue_id == null) return [];
   const kind = r.kind(row);
-  const copies = db.prepare(`SELECT ${COLS} FROM library_files WHERE series_id=? AND path<>?`).all(seriesId, row.path).filter((f) => {
+  const copies = db.prepare(`SELECT ${COLS} FROM library_files WHERE series_id=? AND path<>? AND doubtful=0`).all(seriesId, row.path).filter((f) => {
     const sameCv = row.cv_issue_id != null && f.cv_issue_id === row.cv_issue_id;
     if (!sameCv && row.cv_issue_id != null && f.cv_issue_id != null) return false; // another issue's file
     const sameIssue = sameCv || (row.issue_id != null && f.issue_id === row.issue_id);
@@ -190,7 +207,7 @@ function copyGroups(rows, r) {
   }
   return [...groups.values()].filter((g) => g.length > 1 && !severalRuns(g));
 }
-const linkedFiles = (db, seriesId) => db.prepare(`SELECT ${COLS} FROM library_files WHERE series_id=? AND cv_issue_id IS NOT NULL`).all(seriesId);
+const linkedFiles = (db, seriesId) => db.prepare(`SELECT ${COLS} FROM library_files WHERE series_id=? AND cv_issue_id IS NOT NULL AND doubtful=0`).all(seriesId);
 
 /** Broken files that a valid copy already covers: [{ file, keepers }]. */
 export function supersededFiles(db, seriesId) {

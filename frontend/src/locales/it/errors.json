@@ -213,5 +213,13 @@
   "srvMetadataServiceRateLimitReachedHttp": "Raggiunto il limite di richieste del servizio di metadati (HTTP {detail}",
   "srvSeriesNotInThatMetadataSource": "Questa serie non è in quella fonte di metadati, quindi non può essere aggiornata da lì",
   "srvIssueNotInThatMetadataSource": "Questo numero non è in quella fonte di metadati",
-  "srvResultHasNoDownloadLink": "il risultato non ha un link di download (downloadUrl o nzbUrl)"
+  "srvResultHasNoDownloadLink": "il risultato non ha un link di download (downloadUrl o nzbUrl)",
+  "srvPdfHasNoPages": "il PDF non ha pagine",
+  "srvPdfIncomplete": "PDF incompleto: manca la fine del file",
+  "srvEntryTooLargeToUnpack": "un file nell’archivio è troppo grande per essere estratto: {detail}",
+  "srvPackHadNoComics": "nessun file di fumetti trovato nel download completato, che è stato quindi lasciato nel client",
+  "srvPackPartlyImported": "non è stato importato tutto, quindi il download è stato lasciato nel client: {detail}",
+  "srvPackNoComicsInDownload": "nessun file di fumetti trovato nel download completato",
+  "srvPackRestKept": "non è stato importato tutto, quindi il download è stato conservato: {detail}",
+  "srvCorruptArchive": "archivio danneggiato: {detail}"
 }

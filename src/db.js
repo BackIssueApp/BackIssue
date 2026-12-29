@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { existsSync } from 'node:fs';
 import { normalizeNumber } from './matcher.js';
 import { migrateSearchIndex, updateSearchIndex, searchIndexSql, PENDING_SQL } from './searchIndex.js';
 
@@ -161,6 +162,10 @@ const POLICY_WANTS = `CASE s.monitor
   WHEN 'new' THEN (s.monitor_from IS NOT NULL AND CAST(ci.issue_number AS REAL) >= CAST(s.monitor_from AS REAL))
   ELSE 0 END`;
 
+/** Does the series' monitoring policy cover this issue, owned or not? */
+export const policyWants = (db, seriesId, cvIssueId) => !!db.prepare(`SELECT ${POLICY_WANTS} w FROM series s
+  JOIN cv_issues ci ON ci.cv_series_id = s.cv_id WHERE s.id=? AND ci.comicvine_id=?`).get(seriesId, cvIssueId)?.w;
+
 // Add columns introduced after the first release to pre-existing databases.
 function migrate(db) {
   const cols = db.prepare('PRAGMA table_info(series)').all().map((c) => c.name);
@@ -184,6 +189,9 @@ function migrate(db) {
   if (lf.length && !lf.includes('series_id')) db.exec('ALTER TABLE library_files ADD COLUMN series_id INTEGER');
   if (lf.length && !lf.includes('issue_id')) db.exec('ALTER TABLE library_files ADD COLUMN issue_id INTEGER');
   if (lf.length && !lf.includes('cv_issue_id')) db.exec('ALTER TABLE library_files ADD COLUMN cv_issue_id INTEGER');
+  // Imported for an issue its own metadata disagreed with (since covered by our
+  // tag). Never weighed against the other copies of that issue.
+  if (lf.length && !lf.includes('doubtful')) db.exec('ALTER TABLE library_files ADD COLUMN doubtful INTEGER NOT NULL DEFAULT 0');
   if (lf.length) db.exec('CREATE INDEX IF NOT EXISTS idx_libfiles_series ON library_files(series_id)');
   // Ownership/size/corrupt rollups on the Library grid probe "valid files for
   // this series" once per row — a composite keeps that an empty-range seek even
@@ -934,7 +942,7 @@ export function normReleaseTitle(title) {
 // unreachable client)? Content failures are deterministic: the same release
 // fails the same way every retry, so it belongs on the blacklist.
 export function isCorruptContentError(e) {
-  return /archive header|data are damaged|not RAR archive|corrupt|invalid zip|end of central directory/i
+  return /archive header|data are damaged|not RAR archive|corrupt|invalid zip|incomplete PDF|end of central directory|too large to unpack/i
     .test(String(e?.message || e || ''));
 }
 
@@ -1276,12 +1284,16 @@ export function libraryStats(db) {
 // `only` (optional RegExp): prune ONLY rows whose path matches — a scan must
 // never delete index rows for file types it doesn't walk (e.g. plugin-indexed
 // ebook files during a comic scan, whose walker only sees .cbz/.cbr).
-export function pruneLibraryFiles(db, seen, only = null) {
+// `since` (librarySnapshot, taken before the folder was listed): a file indexed
+// later, a download that landed meanwhile, is missing from the list, not from disk.
+export const librarySnapshot = (db) => db.prepare("SELECT datetime('now') t").get().t;
+export function pruneLibraryFiles(db, seen, only = null, since = null) {
   const keep = seen instanceof Set ? seen : new Set(seen);
   const gone = [];
-  for (const row of db.prepare('SELECT path FROM library_files').all()) {
+  for (const row of db.prepare('SELECT path, scanned_at FROM library_files').all()) {
     if (only && !only.test(row.path)) continue;
-    if (!keep.has(row.path)) gone.push(row.path);
+    if (keep.has(row.path) || (since && row.scanned_at >= since && existsSync(row.path))) continue;
+    gone.push(row.path);
   }
   // One transaction, not one commit per deleted row.
   const del = db.prepare('DELETE FROM library_files WHERE path=?');

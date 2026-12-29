@@ -213,5 +213,13 @@
   "srvMetadataServiceRateLimitReachedHttp": "Limite de pedidos do serviço de metadados atingido (HTTP {detail}",
   "srvSeriesNotInThatMetadataSource": "Esta série não está nessa fonte de metadados, por isso não pode ser atualizada a partir dela",
   "srvIssueNotInThatMetadataSource": "Esta edição não está nessa fonte de metadados",
-  "srvResultHasNoDownloadLink": "o resultado não tem ligação de transferência (downloadUrl ou nzbUrl)"
+  "srvResultHasNoDownloadLink": "o resultado não tem ligação de transferência (downloadUrl ou nzbUrl)",
+  "srvPdfHasNoPages": "o PDF não tem páginas",
+  "srvPdfIncomplete": "PDF incompleto: falta o fim do ficheiro",
+  "srvEntryTooLargeToUnpack": "um ficheiro dentro do arquivo é demasiado grande para extrair: {detail}",
+  "srvPackHadNoComics": "não foram encontrados ficheiros de banda desenhada na transferência concluída, por isso foi deixada no cliente",
+  "srvPackPartlyImported": "nem tudo foi importado, por isso a transferência foi deixada no cliente: {detail}",
+  "srvPackNoComicsInDownload": "não foram encontrados ficheiros de banda desenhada na transferência concluída",
+  "srvPackRestKept": "nem tudo foi importado, por isso a transferência foi mantida: {detail}",
+  "srvCorruptArchive": "arquivo comprimido danificado: {detail}"
 }

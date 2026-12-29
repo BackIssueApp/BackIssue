@@ -8,7 +8,7 @@ import { poolWithResource } from './pool.js';
 import { convertCbrToCbz, verifyArchive, readArchiveInfo, sniffFormat, repackRarAsZip, sidecarPath, unwrapNestedArchive } from './archive.js';
 import { removeSupersededFiles, removeExtraCopies, indexLibrary } from './library.js';
 import { walkFiles } from './sources/usenet.js';
-import { pruneLibraryFiles, SELF_DESCRIBED_TYPES, ensureCvIssueRow } from './db.js';
+import { pruneLibraryFiles, librarySnapshot, SELF_DESCRIBED_TYPES, ensureCvIssueRow } from './db.js';
 import { libraryStats } from './db.js';
 import { linkFilesToCv, refreshCvVolume, relinkMatchedSeries } from './cvmatch.js';
 import { tagFileFromCv } from './metatagger.js';
@@ -255,6 +255,7 @@ export async function scanEntireLibrary(db, roots, onProgress = () => {}) {
   // root was reachable. Pruning per-root would delete the other roots' rows, and
   // pruning after an unreachable root (share down) would wipe the whole index.
   const seen = new Set();
+  const since = librarySnapshot(db);
   let unreachable = 0, swept = 0;
   for (const root of roots) {
     let rootTotal = 0;
@@ -266,7 +267,7 @@ export async function scanEntireLibrary(db, roots, onProgress = () => {}) {
     else swept += await sweepTempFiles(root); // crash-stranded .part/.tag-* litter
     base += rootTotal;
   }
-  if (!unreachable && seen.size > 0) pruneLibraryFiles(db, seen, COMIC_RE); // comic files only — other indexers own their own rows
+  if (!unreachable && seen.size > 0) pruneLibraryFiles(db, seen, COMIC_RE, since); // comic files only — other indexers own their own rows
   const s = libraryStats(db);
   return { files: s.total, tagged: s.tagged, untagged: s.untagged, corrupt: s.corrupt, ...(swept ? { tempSwept: swept } : {}), ...(unreachable ? { unreachableRoots: unreachable } : {}) };
 }

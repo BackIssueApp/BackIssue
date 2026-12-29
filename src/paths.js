@@ -1,4 +1,5 @@
 import path from 'node:path';
+import fs from 'node:fs/promises';
 import config from './config.js';
 import { seriesFolderFromPattern } from './naming.js';
 
@@ -23,6 +24,45 @@ export function remapClientPath(p, remotePrefix, localPrefix) {
     }
   }
   return p;
+}
+
+// Are two file names the same name, one of them mangled on the way? Equal but
+// for punctuation, accents or composition; or one is the other's UTF-8 read as
+// Latin-1 ("BlÃ¼dwire"); or its non-ASCII letters were dropped or replaced
+// ("Bldwire", "Bl?dwire", "Bl__dwire"). Every ASCII letter and digit has to agree.
+const plain = (n) => String(n).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const foreign = (n) => /[^\x00-\x7f\ufffd]/.test(n);
+// The numbers a name states: "1.1" is not "11", nor "-1" the same as "1".
+const numbers = (n) => (String(n).replace(/\.(cbz|cbr|pdf|zip|rar|epub)$/i, '').match(/(?<![\p{L}\p{N}])-\d[\d.]*|\d+(?:\.\d+)*/gu) || []).map((x) => x.replace(/\.$/, '')).join(' ');
+const misread = (n) => Buffer.from(String(n), 'utf8').toString('latin1');
+function sameName(a, b) {
+  if (misread(a) === b || misread(b) === a) return true;
+  if (numbers(a) !== numbers(b)) return false;
+  if (plain(a) === plain(b) && plain(a)) return true;
+  if (foreign(a) === foreign(b)) return false;
+  const [real, lossy] = (foreign(a) ? [a, b] : [b, a]).map((n) => String(n).normalize('NFC').toLowerCase());
+  if ((path.parse(real).name.match(/[a-z]/g) || []).length < 2) return false; // too little left to go by
+  const re = [...real.matchAll(/([a-z0-9])|[^a-z0-9]+/g)].map((m) => m[1] || `[^a-z0-9]{0,${m[0].length * 4}}`).join('');
+  return new RegExp(`^${re}$`).test(lossy);
+}
+const missing = (e) => e?.code === 'ENOENT' || e?.code === 'ENOTDIR' || e?.code === 'EINVAL';
+
+/** Where a finished download really is, given the path its client reported.
+ *  A name with non-ASCII letters can come back mangled across a mount. The
+ *  entry is still there under its real name, so take the ONE sibling that is
+ *  the same name (sameName), or the folder itself when it is named after the
+ *  job. Never the rest of a shared folder: that is other jobs' downloads. Null
+ *  when it can't be told, or when the path is there but can't be read. */
+export async function findReportedPath(reported, jobName = null) {
+  if (!reported) return null;
+  try { await fs.stat(reported); return reported; } catch (e) { if (!missing(e)) return null; }
+  const parent = path.dirname(reported);
+  const base = path.basename(reported);
+  const names = await fs.readdir(parent).catch(() => []);
+  const twins = names.filter((n) => sameName(n, base));
+  if (twins.length) return twins.length === 1 ? path.join(parent, twins[0]) : null;
+  const job = plain(jobName || '');
+  return job.length >= 4 && plain(path.basename(parent)) === job && numbers(path.basename(parent)) === numbers(jobName) ? parent : null;
 }
 
 // Make one path segment safe for a folder name (strip characters illegal on

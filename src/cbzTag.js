@@ -20,7 +20,7 @@ const EOCD_LOCATOR64_SIG = 0x07064b50;
 const COMICINFO_RE = /(^|\/)comicinfo\.xml$/i;
 
 let crcTable = null;
-function crc32(buf) {
+export function crc32(buf) {
   if (typeof zlib.crc32 === 'function') return zlib.crc32(buf) >>> 0;
   if (!crcTable) {
     crcTable = new Uint32Array(256);

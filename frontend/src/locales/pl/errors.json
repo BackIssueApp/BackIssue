@@ -213,5 +213,13 @@
   "srvMetadataServiceRateLimitReachedHttp": "Osiągnięto limit zapytań usługi metadanych (HTTP {detail}",
   "srvSeriesNotInThatMetadataSource": "Tej serii nie ma w tym źródle metadanych, więc nie można jej stamtąd odświeżyć",
   "srvIssueNotInThatMetadataSource": "Tego zeszytu nie ma w tym źródle metadanych",
-  "srvResultHasNoDownloadLink": "wynik nie ma linku do pobrania (downloadUrl lub nzbUrl)"
+  "srvResultHasNoDownloadLink": "wynik nie ma linku do pobrania (downloadUrl lub nzbUrl)",
+  "srvPdfHasNoPages": "plik PDF nie ma stron",
+  "srvPdfIncomplete": "niekompletny PDF: brakuje końca pliku",
+  "srvEntryTooLargeToUnpack": "plik w archiwum jest za duży, by go rozpakować: {detail}",
+  "srvPackHadNoComics": "w ukończonym pobieraniu nie znaleziono plików komiksów, więc pozostawiono je w kliencie",
+  "srvPackPartlyImported": "nie wszystko zaimportowano, więc pobieranie pozostawiono w kliencie: {detail}",
+  "srvPackNoComicsInDownload": "w ukończonym pobieraniu nie znaleziono plików komiksów",
+  "srvPackRestKept": "nie wszystko zaimportowano, więc pobrane pliki zachowano: {detail}",
+  "srvCorruptArchive": "uszkodzone archiwum: {detail}"
 }

@@ -1,11 +1,14 @@
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
+import nodePath from 'node:path';
 import yauzl from 'yauzl';
 import { load } from 'cheerio';
-import { createExtractorFromData } from 'node-unrar-js';
 import JSZip from 'jszip';
 import { onRarWorker } from './rarWorker.js';
+import { toArrayBuffer, rarInfo, rarList, rarExtract, rarVerify, rarToCbz } from './rarOps.js';
+import { nameTaken, claimNames, moveToFreeName } from './claims.js';
+import { readText, readEntry, entryReader, matchesChecksum, keepPacked, totalFor, MAX_TEXT_BYTES } from './zipread.js';
 
 // Must stay in step with the reader plugin's own page test (its pages.js) — it
 // is the thing that decides whether a page is readable, and core calling a page
@@ -16,14 +19,6 @@ const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 const JUNK_RE = /(^|\/)(__MACOSX\/|\._|\.DS_Store$)/i;
 export function isImageName(name) { const n = String(name); return IMG_RE.test(n) && !JUNK_RE.test(n); }
 
-// ArrayBuffer for node-unrar-js without copying when possible. A Buffer from
-// fs.readFile of a non-tiny file owns its whole ArrayBuffer, so we can hand it
-// over directly; only pooled/sliced buffers need a sized copy. Avoiding the copy
-// halves peak memory for big archives.
-const toArrayBuffer = (buf) =>
-  (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength)
-    ? buf.buffer
-    : buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 
 // node-unrar-js has no streaming API — it loads the ENTIRE .cbr into memory (RAR
 // has no seekable directory). Two safeguards keep this from OOM-crashing the
@@ -124,12 +119,20 @@ function readZipInfo(path) {
         // Read ComicInfo.xml inline (openReadStream only works during iteration).
         if (isCI(entry.fileName)) {
           hasComicInfo = true;
+          // Metadata this large is not metadata: leave it unread, keep the comic.
+          if (entry.uncompressedSize > MAX_TEXT_BYTES) return zip.readEntry();
           zip.openReadStream(entry, (e, stream) => {
             if (e || !stream) return zip.readEntry();
             const chunks = [];
-            stream.on('data', (c) => chunks.push(c));
-            stream.on('end', () => { comicInfo = parseComicInfo(Buffer.concat(chunks).toString('utf8')); zip.readEntry(); });
-            stream.on('error', () => zip.readEntry());
+            let size = 0, over = false;
+            const next = () => { if (!over) { over = true; zip.readEntry(); } };
+            stream.on('data', (c) => {
+              if (over) return;
+              if ((size += c.length) > MAX_TEXT_BYTES) { chunks.length = 0; stream.destroy(); next(); return; }
+              chunks.push(c);
+            });
+            stream.on('end', () => { if (!over) comicInfo = parseComicInfo(Buffer.concat(chunks).toString('utf8')); next(); });
+            stream.on('error', next);
           });
         } else {
           zip.readEntry();
@@ -155,51 +158,18 @@ async function readRarInfo(path) {
   }
   return withRarSlot(async () => {
     try {
-      const { names, hasCi, ciXml } = await onRarWorker('info', { path }, () => rarEntriesInline(path));
+      const { names, ciXmls } = await onRarWorker('info', { path }, async () => rarInfo(toArrayBuffer(await fs.readFile(path))));
       const pageCount = names.filter(isImageName).length;
-      const comicInfo = ciXml ? parseComicInfo(ciXml) : null;
+      const claims = ciXmls.map((x) => (x && parseComicInfo(x)) || { unreadable: true });
+      const hasCi = claims.length > 0;
+      const comicInfo = claims[0]?.unreadable ? null : claims[0] || null;
       const empty = noPagesError(names, path);
       if (empty) return { ok: false, format: 'cbr', error: empty, pageCount: 0, hasComicInfo: hasCi, comicInfo };
-      return { ok: true, format: 'cbr', pageCount, hasComicInfo: hasCi, comicInfo };
+      return { ok: true, format: 'cbr', pageCount, hasComicInfo: hasCi, comicInfo, claims };
     } catch (e) {
       return { ok: false, format: 'cbr', error: String(e?.message || e) };
     }
   });
-}
-
-// The inline (main-thread) forms of the RAR worker's jobs, for when no worker
-// thread can start. Same results as rarWorker.thread.js.
-async function rarEntriesInline(path) {
-  const extractor = await createExtractorFromData({ data: toArrayBuffer(await fs.readFile(path)) });
-  const names = [...extractor.getFileList().fileHeaders].filter((h) => !h.flags?.directory).map((h) => h.name);
-  const ciNames = names.filter(isCI);
-  let ciXml = null;
-  if (ciNames.length) {
-    // getFileList already proved the archive is valid; a failed content
-    // extract (e.g. a solid archive) just means metadata is unknown, not corrupt.
-    try {
-      const arr = [...extractor.extract({ files: ciNames }).files];
-      if (arr[0]?.extraction) ciXml = Buffer.from(arr[0].extraction).toString('utf8');
-    } catch { /* metadata unknown */ }
-  }
-  return { names, hasCi: ciNames.length > 0, ciXml };
-}
-async function rarVerifyInline(path) {
-  const ex = await createExtractorFromData({ data: toArrayBuffer(await fs.readFile(path)) });
-  let extracted = 0;
-  for (const f of ex.extract({}).files) {
-    if (f.fileHeader.flags?.directory) continue;
-    if (f.extraction) extracted++;
-  }
-  return { extracted };
-}
-async function rarToCbzInline(buffer) {
-  const extractor = await createExtractorFromData({ data: toArrayBuffer(buffer) });
-  const zip = new JSZip();
-  for (const f of extractor.extract({}).files) {
-    if (f.extraction && !f.fileHeader.flags?.directory) zip.file(f.fileHeader.name.replace(/\\/g, '/'), f.extraction);
-  }
-  return zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' });
 }
 
 // Detect the real archive format from its magic bytes — comic files are very
@@ -222,6 +192,15 @@ export async function sniffFormat(p) {
   return null;
 }
 
+/** A temp name beside `dest` for writing it before it is renamed into place.
+ *  Every writer gets its own, so two jobs on one file can't mix their bytes.
+ *  Short, so it fits wherever the real name does. Keeps the ".cbz.part" ending the library scan sweeps when it is stranded. */
+export function tempNameFor(dest) {
+  const { dir, ext } = nodePath.parse(String(dest));
+  return nodePath.join(dir, `tmp-${process.pid.toString(36)}${(++tempSeq).toString(36)}-${Date.now().toString(36)}${ext}.part`);
+}
+let tempSeq = 0;
+
 // A comic's sidecar metadata file: the same ComicInfo XML, next to the archive
 // with the same basename (Batman 001.cbz → Batman 001.xml). Sidecars exist so
 // tagging never rewrites the archive — the bytes stay identical for seeding
@@ -234,6 +213,7 @@ async function readSidecarInfo(archivePath) {
   const sp = sidecarPath(archivePath);
   if (sp === String(archivePath) || !existsSync(sp)) return null;
   try {
+    if ((await fs.stat(sp)).size > MAX_TEXT_BYTES) return null;
     const xml = await fs.readFile(sp, 'utf8');
     if (!/<ComicInfo[\s>]/i.test(xml)) return null; // some other .xml — not ours
     return parseComicInfo(xml);
@@ -251,7 +231,7 @@ async function readSidecarInfo(archivePath) {
 const PDF_PAGE_RE = /\/Type\s*\/Page(?![s\w])/g;
 async function countPdfPages(p) {
   const { createReadStream } = await import('node:fs');
-  let tail = '', boundary = 0, n = 0;
+  let tail = '', boundary = 0, n = 0, packed = false; // packed: objects can sit in compressed streams, uncounted
   const count = (text, upTo) => {
     for (const m of text.matchAll(PDF_PAGE_RE)) {
       const end = m.index + m[0].length;
@@ -260,24 +240,67 @@ async function countPdfPages(p) {
   };
   for await (const chunk of createReadStream(p, { highWaterMark: 4 * 1024 * 1024 })) {
     const text = tail + chunk.toString('latin1');
+    packed ||= text.includes('/ObjStm');
     const upTo = text.length - 1;
     count(text, upTo);
     tail = text.slice(-256);
     boundary = upTo - (text.length - tail.length);
   }
   count(tail, tail.length);
-  return n;
+  return { n, packed };
+}
+
+// A PDF ends with the position of its table of contents. A download cut short
+// has lost it, and a reader shows nothing (or only the first pages). The tail
+// is searched generously: some files carry junk after the end.
+const PDF_TAIL = 1024 * 1024;
+export function pdfEndProblem(tail, size) {
+  const text = tail.toString('latin1');
+  const end = [...text.matchAll(/startxref\s+(\d+)\s*%%EOF/g)].pop();
+  // "startxref 0" is the first half of a web-optimized PDF, not its end; and
+  // objects after the last end belong to a revision that was cut off.
+  const whole = end && Number(end[1]) > 0 && Number(end[1]) < size
+    && !/startxref|\d\s+\d+\s+obj\b/.test(text.slice(end.index + end[0].length));
+  return whole ? null : 'incomplete PDF: the end of the file is missing';
+}
+/** The same for a PDF in memory. */
+export const pdfBufferProblem = (buf) => pdfEndProblem(buf.subarray(Math.max(0, buf.length - PDF_TAIL)), buf.length);
+async function pdfProblem(p) {
+  const fh = await fs.open(p, 'r');
+  try {
+    const { size } = await fh.stat();
+    const len = Math.min(size, PDF_TAIL);
+    const tail = Buffer.alloc(len);
+    await fh.read(tail, 0, len, size - len);
+    return pdfEndProblem(tail, size);
+  } finally { await fh.close(); }
+}
+
+// The quick count reads the plain spelling of a page. Finding none proves
+// nothing, so a parser has the word before a file is called empty. Null when it
+// can't tell either.
+async function parsedPdfPages(p, size) {
+  if (size > 64 * 1024 * 1024) return null;
+  try {
+    const { PDFDocument } = await import('pdf-lib');
+    return (await PDFDocument.load(await fs.readFile(p), { ignoreEncryption: true, updateMetadata: false })).getPageCount();
+  } catch { return null; }
 }
 
 async function readPdfInfo(p) {
   try {
     const st = await fs.stat(p);
-    let pageCount = null;
+    let pageCount = null, unsure = false;
+    const problem = await pdfProblem(p);
+    if (problem) return { ok: false, format: 'pdf', error: problem };
     if (st.size <= 256 * 1024 * 1024) {
-      const n = await countPdfPages(p);
-      if (n > 0) pageCount = n;
+      const { n } = await countPdfPages(p);
+      pageCount = n || await parsedPdfPages(p, st.size);
+      if (pageCount === 0) return { ok: false, format: 'pdf', error: 'the PDF has no pages', pageCount: 0 };
     }
-    return { ok: true, format: 'pdf', pageCount, hasComicInfo: false, comicInfo: null };
+    // Good enough to read, but no proof that another copy can go.
+    unsure = pageCount == null;
+    return { ok: true, format: 'pdf', pageCount, unsure, hasComicInfo: false, comicInfo: null };
   } catch (e) {
     return { ok: false, format: 'pdf', error: String(e?.message || e) };
   }
@@ -309,7 +332,7 @@ export async function cbrBufferToCbz(buffer) {
   return withRarSlot(async () => {
     // The bytes are copied to the worker, not transferred: the caller keeps
     // its buffer (it may fall back to filing the original).
-    const out = await onRarWorker('toCbz', { data: toArrayBuffer(buffer) }, () => rarToCbzInline(buffer));
+    const out = await onRarWorker('toCbz', { data: toArrayBuffer(buffer) }, () => rarToCbz(toArrayBuffer(buffer)));
     return Buffer.isBuffer(out) ? out : Buffer.from(out);
   });
 }
@@ -326,10 +349,7 @@ function assertRarSize(size) {
 export async function listRarEntries(path) {
   assertRarSize((await fs.stat(path)).size);
   return withRarSlot(async () => {
-    return onRarWorker('list', { path }, async () => {
-      const ex = await createExtractorFromData({ data: toArrayBuffer(await fs.readFile(path)) });
-      return [...ex.getFileList().fileHeaders].filter((h) => !h.flags?.directory).map((h) => h.name);
-    });
+    return onRarWorker('list', { path }, async () => rarList(toArrayBuffer(await fs.readFile(path))));
   });
 }
 
@@ -340,14 +360,7 @@ export async function extractRarEntries(path, names = null) {
   assertRarSize((await fs.stat(path)).size);
   const files = names ? [...names] : null;
   return withRarSlot(async () => {
-    const entries = await onRarWorker('extract', { path, files }, async () => {
-      const ex = await createExtractorFromData({ data: toArrayBuffer(await fs.readFile(path)) });
-      const out = [];
-      for (const f of ex.extract(files ? { files } : {}).files) {
-        if (f.extraction && !f.fileHeader.flags?.directory) out.push([f.fileHeader.name, f.extraction]);
-      }
-      return out;
-    });
+    const entries = await onRarWorker('extract', { path, files }, async () => rarExtract(toArrayBuffer(await fs.readFile(path)), files));
     // Worker results arrive as ArrayBuffers, inline ones as Uint8Arrays: wrap either without copying.
     const toBuf = (b) => (b instanceof ArrayBuffer ? Buffer.from(b) : Buffer.from(b.buffer, b.byteOffset, b.byteLength));
     return new Map(entries.map(([name, bytes]) => [name, toBuf(bytes)]));
@@ -359,18 +372,22 @@ export async function extractRarEntries(path, names = null) {
 export async function convertCbrToCbz(path) {
   const cbzPath = String(path).replace(/\.cbr$/i, '.cbz');
   if (cbzPath === String(path)) throw new Error('not a .cbr');
-  if (existsSync(cbzPath)) throw new Error('target .cbz already exists');
+  if (nameTaken(cbzPath)) throw new Error('target .cbz already exists');
+  const release = claimNames(cbzPath);
+  try { return await convertClaimed(path, cbzPath); } finally { release(); }
+}
+async function convertClaimed(path, cbzPath) {
   // Many ".cbr" files are actually ZIPs (mislabeled). There's nothing to unpack —
   // just rename so the extension is honest. (Feeding a ZIP to the RAR extractor is
   // exactly what produced "File is not RAR archive".)
   if ((await sniffFormat(path)) === 'cbz') {
-    await fs.rename(path, cbzPath);
+    await moveToFreeName(path, cbzPath);
     return { cbzPath, renamed: true };
   }
   await assertRarConvertible(path); // stat check — don't read an oversized file into memory
   const src = await readArchiveInfo(path);
   const out = await cbrBufferToCbz(await fs.readFile(path));
-  const tmp = cbzPath + '.part';
+  const tmp = tempNameFor(cbzPath);
   try {
     await fs.writeFile(tmp, out);
     // Prove the copy before the original goes: every page the RAR held must
@@ -379,13 +396,47 @@ export async function convertCbrToCbz(path) {
     if (!check.ok || (src.ok && src.pageCount != null && check.pageCount !== src.pageCount)) {
       throw Object.assign(new Error(`${check.pageCount ?? 0} of ${src.pageCount ?? '?'} pages converted`), { code: 'ESHORTCONVERT' });
     }
-    await fs.rename(tmp, cbzPath);
+    await moveToFreeName(tmp, cbzPath);
   } catch (e) {
     await fs.rm(tmp, { force: true }).catch(() => {});
     throw e;
   }
   await fs.unlink(path);
   return { cbzPath };
+}
+
+/** Unpack every entry of a CBZ held in memory. Throws when one can't be: the
+ *  directory of a damaged download can still be fine. Resolves to true when
+ *  they all match their checksums. (A size that is off by a byte is common and
+ *  harmless, so sizes are not compared.) */
+export async function zipIsWhole(buffer) {
+  const zip = await JSZip.loadAsync(buffer);
+  let whole = true;
+  const read = entryReader({ total: totalFor(buffer.length) });
+  for (const f of Object.values(zip.files)) {
+    if (f.dir) continue;
+    let bytes;
+    try { bytes = await read(f, isCI(f.name) ? MAX_TEXT_BYTES : undefined); }
+    catch (e) {
+      if (e?.code === 'ENTRY_TOO_BIG' && isCI(f.name)) continue; // treated as unreadable metadata
+      throw e?.code === 'ENTRY_TOO_BIG' ? e : new Error(`corrupt archive: ${f.name} can't be unpacked`);
+    }
+    if (!matchesChecksum(f, bytes)) whole = false;
+  }
+  return whole;
+}
+
+/** The ComicInfo.xml inside a CBZ held in memory, parsed, or null when there is
+ *  none. { unreadable: true } when there is one that can't be read. More than
+ *  one can be in there: the others are in `also`, for whoever has to know
+ *  whether they agree. */
+export async function comicInfoOf(buffer) {
+  const zip = await JSZip.loadAsync(buffer).catch(() => null);
+  if (!zip) return null;
+  const read = entryReader({ perEntry: MAX_TEXT_BYTES, total: totalFor(buffer.length) });
+  const all = await Promise.all(Object.values(zip.files).filter((f) => !f.dir && isCI(f.name))
+    .map((f) => read(f).then((b) => parseComicInfo(b.toString('utf8')) || { unreadable: true }, () => ({ unreadable: true }))));
+  return all.length ? { ...all[0], also: all.slice(1) } : null;
 }
 
 /** Unwrap a comic archive whose only real content is ANOTHER archive — the
@@ -407,8 +458,10 @@ export async function unwrapNestedArchive(path) {
 
   const out = await unwrapNestedBuffer(await fs.readFile(p));
   if (!out.buffer) return { unwrapped: false, reason: out.reason };
+  // Its metadata would be gone for good: this replaces the user's own file.
+  if (out.unreadableInfo || out.dropsInfo) return { unwrapped: false, reason: 'its metadata cannot be read' };
 
-  const tmp = p + '.part';
+  const tmp = tempNameFor(p);
   await fs.writeFile(tmp, out.buffer);
   const check = await readArchiveInfo(tmp);          // prove it before destroying anything
   if (!check.ok || !check.pageCount) {
@@ -430,7 +483,7 @@ export async function unwrapNestedBuffer(bytes) {
   const nested = entries.filter((f) => ARCHIVE_RE.test(f.name));
   if (nested.length !== 1) return { reason: nested.length ? 'more than one archive inside' : 'nothing to unwrap' };
 
-  const inner = await nested[0].async('nodebuffer');
+  const inner = await readEntry(nested[0], totalFor(bytes.length));
   // Trust the bytes, not the inner name: a ".cbr" inside is as likely to be a zip.
   const isRar = inner.length >= 4 && inner.toString('latin1', 0, 4) === 'Rar!';
   let out = isRar ? await cbrBufferToCbz(inner) : inner;
@@ -440,15 +493,21 @@ export async function unwrapNestedBuffer(bytes) {
   if (!outZip) return { reason: 'inner archive unreadable' };
   const innerNames = Object.values(outZip.files).filter((f) => !f.dir).map((f) => f.name);
   if (!innerNames.some(isImageName)) return { reason: 'inner archive has no pages either' };
-  if (!innerNames.some(isCI)) {
-    const ci = entries.find((f) => isCI(f.name));
-    if (ci) {
-      outZip.file('ComicInfo.xml', await ci.async('nodebuffer'));
-      out = await outZip.generateAsync({ type: 'nodebuffer', compression: 'STORE' });
-    }
+  const wrapper = entries.filter((f) => isCI(f.name));
+  if (!wrapper.length) return { buffer: out, wasRar: isRar };
+  // Every tag of the wrapper counts as a claim, also those that can't stay.
+  const read = entryReader({ perEntry: MAX_TEXT_BYTES, total: totalFor(bytes.length) });
+  const xmls = [];
+  for (const f of wrapper) xmls.push(await read(f).catch(() => null));
+  const wrapperInfo = await comicInfoOf(bytes);
+  const innerCI = innerNames.find(isCI);
+  if (!innerCI && !xmls[0]) return { buffer: out, wasRar: isRar, unreadableInfo: true, wrapperInfo };
+  const kept = innerCI ? await readEntry(outZip.file(innerCI), MAX_TEXT_BYTES).catch(() => null) : xmls[0];
+  if (!innerCI) {
+    outZip.file('ComicInfo.xml', kept);
+    out = await keepPacked(outZip).generateAsync({ type: 'nodebuffer', compression: 'STORE' });
   }
-
-  return { buffer: out, wasRar: isRar };
+  return { buffer: out, wasRar: isRar, wrapperInfo, dropsInfo: xmls.some((x) => !x || !kept?.equals(x)) };
 }
 
 // Repack a mislabeled archive — RAR bytes carrying a .cbz/.zip name — into a
@@ -466,7 +525,7 @@ export async function repackRarAsZip(path) {
   const p = String(path);
   await assertRarConvertible(p);
   const out = await cbrBufferToCbz(await fs.readFile(p)); // shared core: guarded, solid-safe
-  const tmp = p + '.part';
+  const tmp = tempNameFor(p);
   await fs.writeFile(tmp, out);
   await fs.rename(tmp, p);
   return { repacked: true, bytes: out.length };
@@ -492,9 +551,13 @@ export async function verifyArchive(path) {
       // subset (extract({ files })) can spuriously fail on solid RARs and flag a
       // perfectly good file as corrupt. getFileList already proved the structure;
       // this confirms the entries actually inflate.
-      const { extracted } = await onRarWorker('verify', { path }, () => rarVerifyInline(path));
+      const { extracted } = await onRarWorker('verify', { path }, async () => rarVerify(toArrayBuffer(await fs.readFile(path))));
       return extracted > 0 ? { ok: true } : { ok: false, error: 'no readable entries' };
-    } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    } catch (e) {
+      // Over the unpacking limit says nothing about damage: not checked, as above.
+      if (/too large to unpack/.test(String(e?.message))) return { ok: true, skipped: 'too large to verify' };
+      return { ok: false, error: String(e?.message || e) };
+    }
     });
   }
   return new Promise((resolve) => {

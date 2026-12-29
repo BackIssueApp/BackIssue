@@ -1,13 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { moveToFreeName } from './claims.js';
 import config from './config.js';
 import { findComicFiles, COMIC_RE } from './scanner.js';
 import { readArchiveInfo, verifyArchive, sidecarPath } from './archive.js';
-import { upsertLibraryFile, getLibraryFile, pruneLibraryFiles, libraryStats, linkLibraryFile, deleteLibraryFile } from './db.js';
+import { upsertLibraryFile, getLibraryFile, pruneLibraryFiles, librarySnapshot, libraryStats, linkLibraryFile, deleteLibraryFile } from './db.js';
 import { poolWithResource } from './pool.js';
 import { linkFile, issueForFile } from './collection.js';
 import { linkFilesToCv, relinkMatchedSeries } from './cvmatch.js';
-import { copiesReplacedBy, supersededFiles, duplicateSets } from './copies.js';
+import { copiesReplacedBy, supersededFiles, duplicateSets, saysAnotherBook } from './copies.js';
 
 // After a fresh download lands for an issue, remove any OTHER file in the series
 // that represents the SAME issue — a re-download replaces the old copy (incl. a
@@ -20,18 +21,49 @@ async function supersedeOldFiles(db, newPath, seriesId, known) {
   const row = getLibraryFile(db, newPath);
   if (!row || seriesId == null || !row.valid) return 0;
   let removed = 0;
-  for (const f of copiesReplacedBy(db, row, seriesId, { known })) if (await deleteCopy(db, f.path)) removed++;
+  for (const f of copiesReplacedBy(db, row, seriesId, { known })) if (await deleteCopy(db, f.path, newPath)) removed++;
   return removed;
 }
 
 // Delete one file and its index row. A file that could not be deleted (in use,
-// no permission) is still there, so its row stays too.
-async function deleteCopy(db, p) {
+// no permission) is still there, so its row stays too. `heir`: the file that
+// takes its place. It takes over the metadata file when it has none of its own;
+// otherwise the old one stays as .xml.old, as it may have been edited by hand.
+async function deleteCopy(db, p, heir = null) {
   try { await fs.unlink(p); } catch (e) {
     if (e?.code !== 'ENOENT') { console.warn(`could not remove old copy ${p}: ${e?.message || e}`); return false; }
   }
   deleteLibraryFile(db, p);
+  // Its metadata file goes too, unless another copy with the same name uses it.
+  const side = sidecarPath(p);
+  if (side === p || await othersNamed(p)) return true;
+  const xml = await fs.readFile(side, 'utf8').catch(() => '');
+  if (!/<ComicInfo[\s>]/i.test(xml)) return true;
+  if (!heir) { await fs.rm(side, { force: true }).catch(() => {}); return true; }
+  const to = sidecarPath(heir);
+  try {
+    if (await onDisk(to) && await fs.readFile(to, 'utf8') === xml) { await fs.rm(side, { force: true }); return true; }
+    // One that has metadata beside it, or shares its name with another comic
+    // that would read it as well, can't take it over.
+    if (to === heir || await onDisk(to) || await othersNamed(heir)) { await keepSpare(side); return true; }
+    await moveToFreeName(side, to);
+    const ci = (await readArchiveInfo(heir)).comicInfo || {};
+    db.prepare('UPDATE library_files SET has_metadata=1, ci_series=?, ci_number=?, ci_volume=?, ci_title=? WHERE path=?')
+      .run(ci.series || null, ci.number || null, ci.volume || null, ci.title || null, heir);
+  } catch (e) { console.warn(`could not keep the metadata file ${side}: ${e?.message || e}`); }
   return true;
+}
+// Is there another comic beside `p` with the same name but for the extension?
+async function othersNamed(p) {
+  const stem = (f) => path.basename(f, path.extname(f)).toLowerCase();
+  const names = await fs.readdir(path.dirname(p)).catch(() => null);
+  return !names || names.some((n) => n !== path.basename(p) && /\.(cbz|cbr|pdf|zip|rar|epub)$/i.test(n) && stem(n) === stem(p));
+}
+async function keepSpare(side) {
+  for (let n = 1; ; n++) {
+    try { return await moveToFreeName(side, `${side}.old${n > 1 ? n : ''}`); }
+    catch (e) { if (e?.code !== 'EEXIST' || n > 99) throw e; }
+  }
 }
 const onDisk = (p) => fs.stat(p).then((st) => st.isFile(), () => false);
 
@@ -41,9 +73,9 @@ const onDisk = (p) => fs.stat(p).then((st) => st.isFile(), () => false);
 export async function removeSupersededFiles(db, seriesId) {
   let removed = 0;
   for (const { file, keepers } of supersededFiles(db, seriesId)) {
-    let kept = false;
-    for (const k of keepers) if (await onDisk(k.path)) { kept = true; break; }
-    if (kept && await deleteCopy(db, file.path)) removed++;
+    let kept = null;
+    for (const k of keepers) if (await onDisk(k.path)) { kept = k.path; break; }
+    if (kept && await deleteCopy(db, file.path, kept)) removed++;
   }
   return removed;
 }
@@ -75,7 +107,6 @@ export async function removeExtraCopies(db, seriesId, { dryRun = false } = {}) {
     for (const extra of copies.slice(1)) {
       if (!dryRun) {
         if (!await deleteCopy(db, extra.path)) continue;
-        await fs.rm(sidecarPath(extra.path), { force: true }).catch(() => {});
       }
       removed.push(extra.name);
     }
@@ -106,6 +137,7 @@ export async function indexLibrary({ db, dir, deep = false, onProgress = () => {
   // was deleted" — report it instead of scanning an empty listing.
   const dirOk = await fs.stat(dir).then((s) => s.isDirectory()).catch(() => false);
   if (!dirOk) return { total: 0, error: `folder not found: ${dir}` };
+  const since = librarySnapshot(db);
   const files = await findComicFiles(dir);
   const seen = collect ?? new Set();
   const memo = new Map(); // series/issue lookups shared by this scan's files
@@ -174,7 +206,7 @@ export async function indexLibrary({ db, dir, deep = false, onProgress = () => {
     },
     () => {},
   );
-  if (!collect) pruneLibraryFiles(db, seen, COMIC_RE); // multi-root callers prune once, at the end; comic files only — other indexers own their own rows
+  if (!collect) pruneLibraryFiles(db, seen, COMIC_RE, since); // multi-root callers prune once, at the end; comic files only — other indexers own their own rows
   // Now that files are attributed to series (above), link them to CV issues for
   // the matched series this scan touched so the collection's owned/missing rolls
   // up against ComicVine. Pure DB, no I/O. (Boot and the relink tool cover all.)
@@ -245,22 +277,40 @@ export async function indexFolderForSeries({ db, dir, seriesId, cvId = null, dee
 // `cvIssueId` (when the caller knows exactly which CV issue this file IS) beats
 // the number-based relink — a release's embedded ComicInfo can carry a wrong
 // number, and the identity we imported it as is authoritative.
-export async function indexDownloadedFile(db, { path: p, seriesId, issueId = null, cvId = null, cvIssueId = null }) {
+// `original` is the metadata the download carried before it was tagged as that
+// issue: when it names another book, the older copy is kept.
+// Returns whether the file was opened, found good and beyond doubt. If not, it is
+// no reason to delete anything, here or in the download client.
+export async function indexDownloadedFile(db, { path: p, seriesId, issueId = null, cvId = null, cvIssueId = null, original = null }) {
   let st;
   try { st = await fs.stat(p); } catch { return false; }
   const info = await readArchiveInfo(p);
   const ci = info.comicInfo || {};
-  upsertLibraryFile(db, {
-    path: p, dir: p.replace(/[\\/][^\\/]+$/, ''), name: p.replace(/^.*[\\/]/, ''),
-    size: st.size, mtime: Math.floor(st.mtimeMs),
-    page_count: info.pageCount ?? null, has_metadata: info.hasComicInfo ? 1 : 0,
-    ci_series: ci.series || null, ci_number: ci.number || null, ci_volume: ci.volume || null, ci_title: ci.title || null,
-    valid: info.ok ? 1 : 0, error: info.error || null, verified: 0,
-  });
+  // In doubt until everything below has been looked at, so an error or a crash
+  // half way never leaves it trusted.
+  db.transaction(() => {
+    upsertLibraryFile(db, {
+      path: p, dir: p.replace(/[\\/][^\\/]+$/, ''), name: p.replace(/^.*[\\/]/, ''),
+      size: st.size, mtime: Math.floor(st.mtimeMs),
+      page_count: info.pageCount ?? null, has_metadata: info.hasComicInfo ? 1 : 0,
+      ci_series: ci.series || null, ci_number: ci.number || null, ci_volume: ci.volume || null, ci_title: ci.title || null,
+      valid: info.ok ? 1 : 0, error: info.error || null, verified: 0,
+    });
+    db.prepare('UPDATE library_files SET doubtful=1 WHERE path=?').run(p);
+  })();
   linkLibraryFile(db, p, seriesId, issueId);
   if (cvId) linkFilesToCv(db, seriesId, cvId);
   if (cvIssueId) db.prepare('UPDATE library_files SET cv_issue_id=? WHERE path=?').run(cvIssueId, p);
+  // Too large to look inside: it may be damaged, so it stays in doubt and never
+  // counts as the good copy that lets another one go.
+  if (!info.ok || info.oversized) return false;
   // Replace any prior copy of this issue (a re-download supersedes the old file).
+  const doubtful = info.unsure || !!original && seriesId != null && [original, ...(original.also || [])].some((o) => saysAnotherBook(db, getLibraryFile(db, p), seriesId, o));
+  if (!doubtful) db.prepare('UPDATE library_files SET doubtful=0 WHERE path=?').run(p);
+  else {
+    console.warn(`${p}: ${info.unsure ? 'its pages can not be counted' : original.unreadable ? 'the download is damaged or its metadata can not be read' : `the download's own metadata names another book (${original.series || '?'} #${original.number || original.volume || '?'})`}, older copies were kept`);
+    return false;
+  }
   await supersedeOldFiles(db, p, seriesId, cvIssueId != null);
   return true;
 }

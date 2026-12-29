@@ -30,7 +30,8 @@ async function setup() {
   // land next to a series' existing files, so a fake absolute path like '/lib'
   // sprays output into the filesystem root (C:\lib on Windows; EACCES on CI).
   const lib = await fs.mkdtemp(path.join(os.tmpdir(), 'seedlib-'));
-  upsertLibraryFile(db, { path: path.join(lib, 'saga1.cbz'), dir: lib, name: 'saga1.cbz', size: 1, mtime: 1, valid: 1, series_id: saga });
+  await cbz(path.join(lib, 'saga1.cbz'));
+  upsertLibraryFile(db, { path: path.join(lib, 'saga1.cbz'), dir: lib, name: 'saga1.cbz', size: (await fs.stat(path.join(lib, 'saga1.cbz'))).size, mtime: 1, valid: 1, series_id: saga });
   linkFileCvIssue(db, path.join(lib, 'saga1.cbz'), 1);
   return { db, saga, lib };
 }
@@ -113,9 +114,9 @@ test('processPack: a .cbr file imports (converted to cbz — not "not a .cbr")',
     // A RAR-content .cbr (the case that failed with "not a .cbr") for missing Saga #2.
     await fs.copyFile('tests/fixtures/sample.cbr', path.join(dir, 'Saga 002 (2012) (digital) (Empire).cbr'));
     const r = await processPack(db, { dir, scope: { type: 'collection' }, cvClient: () => { throw new Error('no cv'); } });
-    assert.equal(r.imported, 1, JSON.stringify(r.details));
-    assert.equal(r.failed, 0);
-    assert.ok(db.prepare('SELECT 1 FROM library_files WHERE cv_issue_id=2 AND valid=1').get());
+    // Its own metadata says Fixture #7: it is filed, and the pack is kept.
+    assert.match(r.details[0].reason, /^imported, but .* may be another book/);
+    assert.ok(db.prepare("SELECT 1 FROM library_files WHERE cv_issue_id=2 AND valid=1 AND name LIKE '%.cbz'").get());
   } finally {
     config.rootFolders = savedRoots; config.downloadsDir = savedDl;
     await fs.rm(dir, { recursive: true, force: true }); await fs.rm(out, { recursive: true, force: true });

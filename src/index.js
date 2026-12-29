@@ -1,7 +1,8 @@
 import { fillSearchIndex } from './searchIndex.js';
 import { openDb, dbVersion, backfillPeopleIndex, clearIssuesForRedownload, reconcileLibraryMembers, recordedCatalog, backfillCatalogs, libraryOfRecord, librarySources, failInterruptedPackGrabs } from './db.js';
 import { runQueue, reconcileDownloading } from './downloader.js';
-import { processPack } from './pack.js';
+import { processPack, packLeftovers } from './pack.js';
+import { walkFiles } from './sources/usenet.js';
 import { createApp } from './server.js';
 import config from './config.js';
 import { loadSettings, currentSettings, saveSettings } from './settings.js';
@@ -1044,7 +1045,7 @@ function grabSourcePack({ source, seriesId, result } = {}) {
   if (!result || !series) return { error: 'unknown series or result' };
   const grabId = recordGrab(db, { source, downloadId: result.postUrl || result.downloadUrl || null, title: result.title, kind: 'pack', seriesId: sid });
   (async () => {
-    let dir = null, keepDir = false, job = null;
+    let dir = null, keepDir = false, job = null, imported = false;
     // Everything — including the source lookup — sits inside the try, so any
     // throw fails the grab instead of leaving it "active" forever.
     try {
@@ -1071,7 +1072,12 @@ function grabSourcePack({ source, seriesId, result } = {}) {
         onProgress: (p) => job.progress({ done: p.done, total: p.total, message: `${p.imported} imported` }),
       });
       job.finish({ imported: summary.imported, skipped: summary.skipped, unmatched: summary.unmatched, failed: summary.failed });
-      setGrabStatus(db, grabId, 'imported', { importedAt: new Date().toISOString() });
+      const rest = packLeftovers(summary, true);
+      if (!summary.total) throw new Error('no comic files found in the finished download');
+      imported = !rest.left; // the folder may go
+      const why = rest.left ? `not everything was imported, so the download was kept: ${rest.why}` : null;
+      if (rest.nothing) throw new Error(why);
+      setGrabStatus(db, grabId, 'imported', { importedAt: new Date().toISOString(), error: why });
       logInfo(`${source} pack imported: ${summary.imported} new · ${summary.skipped} already owned · ${summary.unmatched} unmatched · ${summary.failed} failed — ${result.title}`, source);
       notifyRaw(db, { type: 'pack.done', category: 'import', level: summary.failed ? 'warn' : 'success', title: 'Pack imported', body: `${result.title} — ${summary.imported} new issue(s)`, params: { title: result.title, count: summary.imported, failed: summary.failed || 0 }, seriesId: sid ?? null });
       settlePicks(sid ?? null);
@@ -1084,9 +1090,13 @@ function grabSourcePack({ source, seriesId, result } = {}) {
       inAppPackProgress.delete(grabId);
       // processPack copies each imported file into the library, so a temp dir the
       // source made for us can go — unless it asked us to keep it (it's the
-      // source's own space, e.g. an AirDC++ download that stays shared). Core
-      // stays plugin-free — clean up with our own fs.
-      if (dir && !keepDir) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+      // source's own space, e.g. an AirDC++ download that stays shared), or
+      // something in it did not make it into the library. Core stays
+      // plugin-free — clean up with our own fs.
+      const unread = [];
+      const empty = async () => !(await walkFiles(dir, unread)).length && !unread.length;
+      if (dir && !keepDir && (imported || await empty())) await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+      else if (dir && !keepDir) logError(`${source} pack: not everything was imported, so the files were kept in ${dir} — ${result.title}`, source);
     }
   })();
   return { grabbed: true, grabId };
