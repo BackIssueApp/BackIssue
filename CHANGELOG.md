@@ -8,6 +8,8 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 
 ## [Unreleased]
 
+## [0.9.52] — 2026-12-29
+
 ### Fixed
 
 - **Finished packs are no longer deleted before everything in them is imported.** When files in a
