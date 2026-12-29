@@ -8,6 +8,8 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 
 ## [Unreleased]
 
+## [0.9.51] — 2026-12-28
+
 ### Fixed
 
 - **Manga volumes could be deleted when the series title holds a number.** Downloading volumes of
