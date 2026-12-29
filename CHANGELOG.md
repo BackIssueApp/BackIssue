@@ -53,6 +53,8 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 
 ### Added
 
+- **The Library search finds books by author.** Typing an author's name now brings up their ebooks
+  and audiobooks, not only titles that contain it. With the Ebooks plugin, an ISBN finds its book too.
 - **Convert PDF and EPUB downloads to CBZ.** A new option under Settings → Library → File
   organization (off by default). A PDF or fixed-layout EPUB that holds one image per page, which
   is how official digital volumes are usually published, has its pages copied out as they are

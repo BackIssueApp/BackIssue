@@ -14,7 +14,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import config from './config.js';
-import { SERIES_TYPES, SELF_DESCRIBED_TYPES } from './db.js';
+import { SERIES_TYPES, SELF_DESCRIBED_TYPES, SEARCH_MATCHERS } from './db.js';
 import { registerMetadataProvider } from './metadata.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -352,6 +352,16 @@ export const pluginApi = {
     if (!filter?.id || typeof filter.resolve !== 'function') return;
     if (collectionFilters.some((f) => f.id === filter.id)) return; // idempotent
     collectionFilters.push({ ...filter, id: String(filter.id), plugin: currentLoadingPlugin });
+  },
+  // Lets the Library search find series by something only the plugin stores,
+  // such as an ISBN. `match(search)` gets the typed text and returns matching
+  // series ids, which are added to what core finds by title, author and
+  // publisher (library and permission scope still apply). It runs on every
+  // search, so return [] at once for text it does not recognise.
+  registerSearchMatcher(matcher) {
+    if (!matcher?.id || typeof matcher.match !== 'function') return;
+    if (SEARCH_MATCHERS.some((m) => m.id === matcher.id)) return; // idempotent
+    SEARCH_MATCHERS.push({ ...matcher, id: String(matcher.id), plugin: currentLoadingPlugin });
   },
   // A file-less REMOTE media catalog for an on-demand library — ONE hook for
   // every media kind (ebooks, audiobooks, magazines, …). `mediaType` names the

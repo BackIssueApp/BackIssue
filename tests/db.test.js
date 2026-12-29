@@ -1037,3 +1037,41 @@ test('collectionPage excludeSelfDescribed: the paged comics list the mobile apps
     assert.equal(f in legacy, true, `legacy row has ${f}`);
   }
 });
+
+test('library search: books by author, plugin matches, and every path agrees', async () => {
+  const { collectionPage, collectionBuckets, SEARCH_MATCHERS } = await seedEbookType();
+  const db = openDb(':memory:');
+  const lib = db.prepare("INSERT INTO libraries (name, type, root_folder, sort_order) VALUES ('Books', 'ebook', '/b', 0)").run().lastInsertRowid;
+  const dune = addRemoteBook(db, { title: 'Dune', author: 'Frank Herbert', libraryId: lib }).sid;
+  const emma = addRemoteBook(db, { title: 'Emma', author: 'Jane Austen' }).sid;
+  // A comic's own publisher column is its download source's, never searched.
+  const comic = upsertSeries(db, { title: 'Alpha', url: 'http://x/alpha', publisher: 'Herbert Press' });
+  db.prepare('UPDATE series SET followed=1 WHERE id=?').run(comic);
+
+  const check = (search, want, opts = {}) => {
+    const all = { search, userId: 1, ...opts };
+    assert.deepEqual(collectionSeries(db, all).map((r) => r.id), want, `list: ${search}`);
+    // 'title' takes the fast path, 'missing' the rollup one.
+    for (const sort of ['title', 'missing']) {
+      const page = collectionPage(db, { ...all, sort, keys: ['all'], limit: 50 });
+      assert.deepEqual(page.rows.map((r) => r.id), want, `${sort}: ${search}`);
+      assert.equal(page.total, want.length);
+      assert.equal(page.counts.all, want.length);
+    }
+    assert.equal(collectionBuckets(db, all).Z, want.length);
+  };
+  check('herbert', [dune]);
+  check('austen', [emma]);
+  assert.deepEqual(collectionSeries(db, { search: 'herbert', excludeSelfDescribed: true }), []);
+
+  const matcher = { id: 'test', match: (t) => (t === '9780141439587' ? [emma] : []) };
+  const broken = { id: 'broken', match: () => { throw new Error('boom'); } };
+  SEARCH_MATCHERS.push(broken, matcher);
+  try {
+    check('9780141439587', [emma]);
+    check('9780141439587', [], { library: lib }); // still scoped to the library
+    check('herbert', [dune]);
+  } finally {
+    for (const m of [broken, matcher]) SEARCH_MATCHERS.splice(SEARCH_MATCHERS.indexOf(m), 1);
+  }
+});

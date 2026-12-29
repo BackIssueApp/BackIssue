@@ -1406,10 +1406,33 @@ function collLeanCols(guard) {
       COALESCE(lf.file_count, 0) file_count`;
 }
 
+// Plugins that can find series by something core has no column for (an ISBN):
+// each is `match(search) -> series ids`. See registerSearchMatcher.
+export const SEARCH_MATCHERS = [];
+
+// The Library search condition, shared by every collection query so the rows,
+// the counts and the A-Z offsets always agree. Self-described series (books,
+// audiobooks) keep their author in the publisher column; a comic's own column
+// holds its download source's publisher, which the grid never shows, so it is
+// not searched. `cvMatch` is how the caller reaches the matched volume's row.
+function searchSql(search, { guard, cvMatch = '(cv.name LIKE @q OR cv.publisher LIKE @q)' }) {
+  if (!search) return { sql: '', params: {} };
+  const ids = new Set();
+  for (const m of SEARCH_MATCHERS) {
+    try { for (const id of m.match(String(search)) || []) ids.add(id); } catch { /* one plugin failing must not break search */ }
+  }
+  return {
+    sql: `AND (s.title LIKE @q OR ${cvMatch} OR (${guard} AND s.publisher LIKE @q)
+        ${ids.size ? 'OR s.id IN (SELECT value FROM json_each(@searchIds))' : ''})`,
+    params: { q: `%${search}%`, ...(ids.size ? { searchIds: JSON.stringify([...ids]) } : {}) },
+  };
+}
+
 // A collection MEMBER = followed OR owns a valid file OR the caller personally
 // follows OR (self-described) has catalog issue rows. The optional scope narrows
 // by mature-visibility / library / search. Returns the WHERE fragment + its params.
 function membershipWhere({ guard, selfTypesLen, includeRestricted = true, library = null, search = '', restrictIds = null, excludeIds = null, collectionsOnly = false, excludeSelfDescribed = false }) {
+  const find = searchSql(search, { guard });
   const sql = `WHERE (s.followed=1 OR COALESCE(lf.file_count, 0) > 0
            OR mf.series_id IS NOT NULL
            ${selfTypesLen ? `OR (${guard} AND COALESCE(iss.bc_total, 0) > 0)` : ''})
@@ -1419,14 +1442,14 @@ function membershipWhere({ guard, selfTypesLen, includeRestricted = true, librar
       ${restrictIds ? 'AND s.id IN (SELECT value FROM json_each(@restrictIds))' : ''}
       ${excludeIds ? 'AND s.id NOT IN (SELECT value FROM json_each(@excludeIds))' : ''}
       ${collectionsOnly && selfTypesLen ? `AND ${guard} AND COALESCE(iss.bc_total, 0) >= 2` : ''}
-      ${search ? 'AND (s.title LIKE @q OR cv.name LIKE @q OR cv.publisher LIKE @q)' : ''}`;
+      ${find.sql}`;
   const params = {
     ...(library != null ? { lib: library } : {}),
     ...(restrictIds ? { restrictIds: JSON.stringify(restrictIds) } : {}),
     ...(excludeIds ? { excludeIds: JSON.stringify(excludeIds) } : {}),
-    ...(search ? { q: `%${search}%` } : {}),
+    ...find.params,
   };
-  return { sql, params };
+  return { sql, params, find };
 }
 
 // Sort clauses over OUTPUT columns (id/title/cv_total/cv_owned) — valid whether
@@ -1667,6 +1690,7 @@ function nativeCollectionSeries(db, { filter = 'all', search = '', sort = 'title
   const native = SERIES_TYPES.filter((t) => !SELF_DESCRIBED_TYPES.has(t));
   const ntParams = {}; native.forEach((t, i) => { ntParams['nt' + i] = t; });
   const nativeList = native.length ? native.map((_, i) => '@nt' + i).join(',') : `'comic'`;
+  const find = searchSql(search, { guard, cvMatch: 'EXISTS (SELECT 1 FROM cv_series cv WHERE cv.comicvine_id = s.cv_id AND (cv.name LIKE @q OR cv.publisher LIKE @q))' });
   const idRows = db.prepare(`SELECT s.id FROM series s
     WHERE (s.type IS NULL OR s.type = '' OR s.type IN (${nativeList})) AND NOT (${guard})
       AND (s.followed = 1
@@ -1674,8 +1698,8 @@ function nativeCollectionSeries(db, { filter = 'all', search = '', sort = 'title
            OR EXISTS (SELECT 1 FROM user_follows uf WHERE uf.series_id = s.id AND uf.user_id = @uid))
       ${includeRestricted ? '' : 'AND s.restricted = 0'}
       ${library != null ? 'AND s.library_id = @lib' : ''}
-      ${search ? 'AND (s.title LIKE @q OR EXISTS (SELECT 1 FROM cv_series cv WHERE cv.comicvine_id = s.cv_id AND (cv.name LIKE @q OR cv.publisher LIKE @q)))' : ''}`)
-    .all({ uid: userId ?? -1, ...selfParams, ...ntParams, ...(library != null ? { lib: library } : {}), ...(search ? { q: `%${search}%` } : {}) });
+      ${find.sql}`)
+    .all({ uid: userId ?? -1, ...selfParams, ...ntParams, ...(library != null ? { lib: library } : {}), ...find.params });
   if (!idRows.length) return [];
   const ids = JSON.stringify(idRows.map((r) => r.id));
   const scope = 'SELECT value FROM json_each(@ids)';
@@ -1786,7 +1810,7 @@ export function collectionPage(db, { keys = [], filter = 'all', limit = null, of
         ${restrictIds ? 'AND s.id IN (SELECT value FROM json_each(@restrictIds))' : ''}
         ${excludeIds ? 'AND s.id NOT IN (SELECT value FROM json_each(@excludeIds))' : ''}
         ${excludeSelfDescribed && selfTypes.length ? `AND NOT (${guard})` : ''}
-        ${search ? 'AND (s.title LIKE @q OR cv.name LIKE @q OR cv.publisher LIKE @q)' : ''}
+        ${mem.find.sql}
         AND (${fastChipPred})
         ${FAST_ORDERS[sort]} LIMIT @lim OFFSET @off`).all(idParams)
     : db.prepare(`WITH ${collCtes(libraryScopeSql(library))},
