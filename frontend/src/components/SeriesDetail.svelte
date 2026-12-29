@@ -862,7 +862,7 @@
             <div class="unmatched-files">
               {#if (det.files || []).length}
                 <div class="unmatched-files__head">{t('seriesDetail.filesOnDisk', { count: det.files.length, n: fmt(det.files.length) })}</div>
-                {#each det.files as f (f.path)}
+                {#each det.files as f, i (f.path + i)}
                   <div class="unmatched-file" class:is-bad={!f.valid} title={f.path}>{f.name}</div>
                 {/each}
               {:else}
@@ -988,7 +988,7 @@
             {#if unlinkedAbsent}
               <div class="unlinked__hint">{@html th('seriesDetail.unlinkedAbsent', { count: unlinkedAbsent, n: fmt(unlinkedAbsent) })}</div>
             {/if}
-            {#each (showAllUnlinked ? det.unlinkedFiles : det.unlinkedFiles.slice(0, 40)) as f (f.path)}
+            {#each (showAllUnlinked ? det.unlinkedFiles : det.unlinkedFiles.slice(0, 40)) as f, i (f.path + i)}
               <div class="unlinked__file" class:is-bad={!f.valid} title={f.path}>
                 <span class="unlinked__name">{f.name}</span>
                 <span class="unlinked__num">{f.number ? t('seriesDetail.readAs', { number: f.number, tag: f.fromTag ? t('seriesDetail.fromTag') : '' }) : t('seriesDetail.noIssueNumber')}</span>

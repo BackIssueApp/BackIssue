@@ -3,10 +3,12 @@
 // Indexer requests are NOT sent through the scraping proxy — indexers authenticate
 // by API key and often rate-limit or ban on IP churn.
 import { load } from 'cheerio';
+import { readCapped } from './readcapped.js';
 
 // An indexer that stops answering must not hold a search (and the queue worker
 // waiting on it) for the HTTP stack's 5-minute default.
 const INDEXER_TIMEOUT_MS = 30_000;
+export const MAX_FEED_BYTES = 32 * 1024 * 1024; // a page of results is well under one
 
 // Parse the settings textarea into indexer descriptors. Blank lines and lines
 // starting with # are ignored. Fields are pipe-separated: name | url | apikey.
@@ -123,7 +125,7 @@ export async function testIndexer(indexer, { fetchImpl = fetch } = {}) {
   try { res = await fetchImpl(url, { signal: AbortSignal.timeout(INDEXER_TIMEOUT_MS), headers: { 'User-Agent': 'comic-metadata-client/1.0' } }); }
   catch (e) { return { ok: false, message: `Connection failed: ${e.message}` }; }
   if (!res.ok) return { ok: false, message: `HTTP ${res.status} — check the URL.` };
-  const text = await res.text().catch(() => '');
+  const text = await readCapped(res, MAX_FEED_BYTES).catch((e) => (e?.code === 'REPLY_TOO_BIG' ? Promise.reject(e) : ''));
   const t = text.trimStart();
   const looksXmlFeed = t.startsWith('<') && /<(\?xml|rss|feed|channel|item|error)\b/i.test(t.slice(0, 400));
   if (!t.startsWith('{') && !t.startsWith('[') && !looksXmlFeed) {
@@ -156,7 +158,7 @@ export async function searchIndexer(indexer, query, { fetchImpl = fetch, cat = '
   const url = buildSearchUrl(indexer, query, { cat, limit });
   const res = await fetchImpl(url, { signal: AbortSignal.timeout(INDEXER_TIMEOUT_MS), headers: { 'User-Agent': 'comic-metadata-client/1.0' } });
   if (!res.ok) throw new Error(`${indexer.name}: HTTP ${res.status}`);
-  return parseNewznab(await res.text(), indexer.name);
+  return parseNewznab(await readCapped(res, MAX_FEED_BYTES, indexer.name), indexer.name);
 }
 
 // Search every indexer; failures are logged and skipped so one dead indexer

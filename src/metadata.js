@@ -148,6 +148,7 @@ const providers = [
  *   existed keeps answering for its own series.
  * Idempotent per id; a built-in id cannot be replaced.
  */
+export const registeredProviders = providers, registeredBlocks = catalogBlocks; // for undoing a failed plugin load
 export function registerMetadataProvider(p, plugin = null) {
   const id = String(p?.id || '').toLowerCase();
   if (!SLUG.test(id) || !p?.label || typeof p.makeClient !== 'function') return false;

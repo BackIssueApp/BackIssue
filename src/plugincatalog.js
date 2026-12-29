@@ -8,12 +8,14 @@
 // extraction is path-traversal-guarded so a malicious entry can't escape the
 // plugin's own folder. Install is admin-gated at the route layer.
 import fs from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import yauzl from 'yauzl';
 import config from './config.js';
+import { bytesCapped } from './readcapped.js';
 import { pluginsDir, sourcesDir, markDepsComplete } from './plugins.js';
 
 const UA = 'comic-metadata-client/1.0';
@@ -74,38 +76,39 @@ export async function fetchSourceCatalog({ fetchImpl = fetch } = {}) {
   return fetchCatalog({ fetchImpl, url: sourceCatalogUrl(), key: 'sources' });
 }
 
+// Far above any real bundle: what one install may write to the disk.
+const MAX_DOWNLOAD = 200 * 1024 * 1024, MAX_UNPACKED = 500 * 1024 * 1024, MAX_FILES = 20_000;
+
 // Extract a zip buffer into `destDir`, guarding every entry against path
 // traversal (a "../" or absolute entry that would escape destDir is rejected).
-function extractZip(buf, destDir) {
-  return new Promise((resolve, reject) => {
-    yauzl.fromBuffer(buf, { lazyEntries: true }, (err, zip) => {
-      if (err) return reject(err);
-      const root = path.resolve(destDir);
-      zip.on('error', reject);
-      zip.on('entry', (entry) => {
-        const target = path.resolve(root, entry.fileName);
-        // Must stay within destDir (block ../ and absolute escapes).
-        if (target !== root && !target.startsWith(root + path.sep)) {
-          return reject(new Error(`unsafe zip entry: ${entry.fileName}`));
-        }
-        if (/\/$/.test(entry.fileName)) {
-          fs.mkdirSync(target, { recursive: true });
-          return zip.readEntry();
-        }
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        zip.openReadStream(entry, (e, rs) => {
-          if (e) return reject(e);
-          const ws = fs.createWriteStream(target);
-          rs.on('error', reject);
-          ws.on('error', reject);
-          ws.on('close', () => zip.readEntry());
-          rs.pipe(ws);
-        });
+async function extractZip(buf, destDir) {
+  const tooLarge = () => new Error('bundle is too large, refusing to install');
+  const zip = await promisify(yauzl.fromBuffer)(buf, { lazyEntries: true });
+  try {
+    if (zip.entryCount > MAX_FILES) throw tooLarge();
+    const root = path.resolve(destDir);
+    const open = promisify(zip.openReadStream.bind(zip));
+    let unpacked = 0, count = 0;
+    const counted = async function* (source) {
+      for await (const c of source) { if ((unpacked += c.length) > MAX_UNPACKED) throw tooLarge(); yield c; }
+    };
+    for (;;) {
+      const entry = await new Promise((resolve, reject) => {
+        zip.once('entry', resolve); zip.once('end', () => resolve(null)); zip.once('error', reject);
+        zip.readEntry();
       });
-      zip.on('end', resolve);
-      zip.readEntry();
-    });
-  });
+      zip.removeAllListeners();
+      if (!entry) return;
+      if (++count > MAX_FILES) throw tooLarge();
+      const target = path.resolve(root, entry.fileName);
+      // Must stay within destDir (block ../ and absolute escapes).
+      if (target !== root && !target.startsWith(root + path.sep)) throw new Error(`unsafe zip entry: ${entry.fileName}`);
+      if (/\/$/.test(entry.fileName)) { fs.mkdirSync(target, { recursive: true }); continue; }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      // Settles once both ends are closed, so a refused bundle can be removed.
+      await pipeline(await open(entry), counted, fs.createWriteStream(target));
+    }
+  } finally { zip.removeAllListeners(); zip.on('error', () => {}); zip.close(); }
 }
 
 // A GitHub-style archive zip wraps everything in one top-level folder; a bare
@@ -124,7 +127,20 @@ function resolveBundleRoot(dir) {
 // Download, verify, extract and install one catalog entry into plugins/<id>/.
 // Returns { id, version }. Throws on any failure, leaving the existing install
 // (if any) untouched — the new copy is staged in a temp dir and swapped in last.
-export async function installPlugin(entry, { fetchImpl = fetch, npmInstall = defaultNpmInstall, dir = pluginsDir(), what = 'plugin' } = {}) {
+const working = new Map(); // folder → the install or removal that has it
+async function oneAtATime(dir, id, fn) {
+  const full = path.resolve(dir, safeId(id)), key = process.platform === 'win32' ? full.toLowerCase() : full;
+  // Two clicks, or two admins: one after the other, in the same folder. The
+  // pause lets the caller of the one before note its result first.
+  const before = working.get(key);
+  const mine = before ? before.catch(() => {}).then(() => new Promise((r) => setImmediate(r))).then(fn) : Promise.resolve().then(fn);
+  working.set(key, mine);
+  try { return await mine; } finally { if (working.get(key) === mine) working.delete(key); }
+}
+export async function installPlugin(entry, opts = {}) {
+  return oneAtATime(opts.dir || pluginsDir(), entry?.id, () => installNow(entry, opts));
+}
+async function installNow(entry, { fetchImpl = fetch, npmInstall = defaultNpmInstall, dir = pluginsDir(), what = 'plugin' } = {}) {
   const id = safeId(entry?.id);
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, id);
@@ -133,7 +149,7 @@ export async function installPlugin(entry, { fetchImpl = fetch, npmInstall = def
   // Bundles can carry a few MB; the timeout covers the body too.
   const resp = await fetchImpl(entry.download, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(2 * 60_000) });
   if (!resp.ok) throw new Error(`download failed (HTTP ${resp.status})`);
-  const buf = Buffer.from(await resp.arrayBuffer());
+  const buf = await bytesCapped(resp, MAX_DOWNLOAD, 'the plugin download');
 
   if (entry.sha256) {
     const got = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
@@ -177,7 +193,7 @@ export async function installPlugin(entry, { fetchImpl = fetch, npmInstall = def
       try { fs.rmSync(old, { recursive: true, force: true }); }
       catch { /* locked (loaded DLL) — swept at next boot */ }
     }
-    if (depErr) throw new Error(`installed, but dependency install failed: ${depErr?.message || depErr}`);
+    if (depErr) throw Object.assign(new Error(`installed, but dependency install failed: ${depErr?.message || depErr}`), { installed: true });
     return { id, version: entry.version || null };
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
@@ -185,12 +201,26 @@ export async function installPlugin(entry, { fetchImpl = fetch, npmInstall = def
 }
 
 // Remove an installed plugin's folder. Returns { removed }.
-export function uninstallPlugin(id, { dir = pluginsDir() } = {}) {
-  const clean = safeId(id);
-  const dest = path.join(dir, clean);
-  if (!fs.existsSync(dest)) return { removed: false };
-  fs.rmSync(dest, { recursive: true, force: true });
-  return { removed: true };
+export async function uninstallPlugin(id, { dir = pluginsDir() } = {}) {
+  return oneAtATime(dir, id, () => {
+    const clean = safeId(id);
+    const dest = path.join(dir, clean);
+    // Renamed first: a folder with a loaded DLL can't be deleted on Windows, and
+    // half a plugin must not be left. Copies an update put aside go too, or the
+    // next start would take one for an update that was cut off and restore it.
+    const drop = (p, n) => {
+      const away = path.join(dir, `.${clean}.removed-${Date.now()}${n}`);
+      // (The plugin itself stays whole when that fails; the caller is told.)
+      try { fs.renameSync(p, away); } catch (e) { if (p === dest) throw e; fs.rmSync(p, { recursive: true, force: true }); return; }
+      try { fs.rmSync(away, { recursive: true, force: true }); } catch { /* in use: the next start removes it */ }
+    };
+    const names = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+    const same = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+    names.filter((n) => same(n).startsWith(same(`.${clean}.old-`)) && /^\d+$/.test(n.slice(clean.length + 6))).forEach((n, i) => drop(path.join(dir, n), i + 1));
+    if (!fs.existsSync(dest)) return { removed: false };
+    drop(dest, 0);
+    return { removed: true };
+  });
 }
 
 /// Install one download site into sources/<id>/, and remove one.

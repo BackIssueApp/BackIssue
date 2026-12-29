@@ -224,5 +224,10 @@
   "srvCorruptArchive": "压缩包已损坏：{detail}",
   "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "此电子邮件地址已属于一个使用其他方式登录的账户。请先用那种方式登录一次，然后重试。",
   "srvDiskFull": "磁盘无法再写入数据",
-  "srvLibraryFolderEmptied": "原有的漫画未找到，驱动器是否已挂载：{detail}"
+  "srvLibraryFolderEmptied": "原有的漫画未找到，驱动器是否已挂载：{detail}",
+  "srvResultExpired": "此搜索结果已过期，请重新搜索",
+  "srvFolderOutsideLibrary": "请选择某个书库文件夹内的文件夹",
+  "srvTooManyReports": "诊断报告过多，请一小时后再试",
+  "srvBundleTooLarge": "安装包过大，已拒绝安装",
+  "srvReplyTooLarge": "数据超出允许大小（{detail}"
 }

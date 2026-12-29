@@ -224,5 +224,10 @@
   "srvCorruptArchive": "corrupt archive: {detail}",
   "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.",
   "srvDiskFull": "the disk accepted no more data",
-  "srvLibraryFolderEmptied": "no comics found where there were some before, is the drive mounted: {detail}"
+  "srvLibraryFolderEmptied": "no comics found where there were some before, is the drive mounted: {detail}",
+  "srvResultExpired": "this search result has expired, search again",
+  "srvFolderOutsideLibrary": "choose a folder inside one of the library folders",
+  "srvTooManyReports": "too many diagnostics reports, try again in an hour",
+  "srvBundleTooLarge": "bundle is too large, refusing to install",
+  "srvReplyTooLarge": "more data than allowed ({detail}"
 }

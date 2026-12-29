@@ -133,7 +133,7 @@ test('boot dependency install: time-boxed, retried until it completes, skipped o
 test('uninstallPlugin removes the folder', async () => {
   const buf = await bundle({ 'index.js': INDEX });
   await installPlugin({ id: 'rm', download: 'x' }, { fetchImpl: mockFetch(buf) });
-  assert.equal(uninstallPlugin('rm').removed, true);
+  assert.equal((await uninstallPlugin('rm')).removed, true);
   assert.ok(!fs.existsSync(path.join(TMP, 'rm')));
-  assert.equal(uninstallPlugin('rm').removed, false, 'second uninstall is a no-op');
+  assert.equal((await uninstallPlugin('rm')).removed, false, 'second uninstall is a no-op');
 });

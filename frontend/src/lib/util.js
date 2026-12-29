@@ -95,9 +95,10 @@ export function fmtIn(ms) {
 
 // Strip HTML tags to plain text (ComicVine deck/description can contain markup).
 export function stripTags(html) {
-  const t = document.createElement('div');
-  t.innerHTML = String(html || '');
-  return (t.textContent || '').replace(/\s+/g, ' ').trim();
+  // A document of its own: nothing in it loads or runs, unlike an element
+  // made by this page, where an <img onerror> fires before it is ever shown.
+  const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  return (doc.body?.textContent || '').replace(/\s+/g, ' ').trim();
 }
 
 // Allow only benign URL schemes on links/images. Browsers strip embedded

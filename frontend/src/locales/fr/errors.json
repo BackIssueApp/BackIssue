@@ -224,5 +224,10 @@
   "srvCorruptArchive": "archive corrompue : {detail}",
   "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Cette adresse e-mail appartient déjà à un compte qui se connecte autrement. Connectez-vous une fois de cette façon, puis réessayez.",
   "srvDiskFull": "le disque n'a plus accepté de données",
-  "srvLibraryFolderEmptied": "aucun comic trouvé là où il y en avait, le disque est-il monté : {detail}"
+  "srvLibraryFolderEmptied": "aucun comic trouvé là où il y en avait, le disque est-il monté : {detail}",
+  "srvResultExpired": "ce résultat de recherche a expiré, relancez la recherche",
+  "srvFolderOutsideLibrary": "choisissez un dossier situé dans l'un des dossiers de la bibliothèque",
+  "srvTooManyReports": "trop de rapports de diagnostic, réessayez dans une heure",
+  "srvBundleTooLarge": "le paquet est trop volumineux, installation refusée",
+  "srvReplyTooLarge": "plus de données que permis ({detail}"
 }

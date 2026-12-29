@@ -8,7 +8,7 @@ import config from './config.js';
 import { initCountWorker, workerGetRow } from './countWorker.js';
 import { updateSearchIndex } from './searchIndex.js';
 import { listSeries, listIssues, queueIssues, countByStatus, requeueFailed, clearFailed, listQueue, cancelQueued, cancelIssue, collectionSeries, collectionCounts, collectionPage, collectionJumpQuery, jumpOffsetFromRow, collectionBucketsQuery, bucketsFromRow, buildCollCountSql, collCountRowToResult, setSeriesPath, getSeriesById, defaultLibrary, setDefaultLibrary, reorderLibraries, getSeriesByCvId, getCvIssue, ensureCvIssueRow, clearIssuesForRedownload, listImportHistory, listFailedGrabs, listBlacklist, deleteBlacklistEntry, clearBlacklist, listWantedIssues, activePackGrabs, listCvIssues, setSeriesRestricted, isSeriesRestricted, setSeriesType, restrictedSeriesIds, isCvIssueRestricted, createLibrary, listLibraries, libraryFolders, updateLibrary, deleteLibrary, assignSeriesLibrary, setUserFollow, updateCvSeriesUser, updateCvIssueUser, resetCvSeriesUser, resetCvIssueUser, setMonitor, setIssueWants, clearIssuePicks, wantStates, MONITOR_STATES } from './db.js';
-import { resolveSeriesDir, defaultRootedDir } from './paths.js';
+import { resolveSeriesDir, defaultRootedDir, parseRootFolders } from './paths.js';
 import { planSeries, refileSeries, planLibrary, canRefile } from './refile.js';
 import { seriesFolderFromPattern, fileStemFromPattern } from './naming.js';
 import { normalizeNumber } from './matcher.js';
@@ -22,6 +22,7 @@ import { testTorznabIndexer } from './torznab.js';
 import { testTorrentClient } from './torrentclients.js';
 import { pluginsDir, pluginCatalog, setPluginEnabled, markPluginPending, pendingPluginChanges, installedOnDisk, registeredRoutes, registeredPermissions, registeredAuthProviders, registeredCredentialProviders, pluginLibraryTypes, registeredLibraryScanners, registeredCollectionFilters } from './plugins.js';
 import { fetchCatalog, installPlugin, uninstallPlugin } from './plugincatalog.js';
+import { routeAccess, resultMemory, rootOf, withoutServerPaths } from './accessrules.js';
 import { logInfo, logWarn } from './logstore.js';
 import * as users from './users.js';
 import * as lists from './lists.js';
@@ -332,10 +333,13 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     // fall-through default ever changes. $-anchored, so GET browse of the
     // collection stays library.view and downloads still route via DOWNLOAD_RULES.
     [/^\/api\/collection\/\d+\/(delete|scan|refile|refresh|tag|cleanup|metadata|monitor|path|restricted|aliases|cv|type|library|assign-file)$/, 'library.manage'],
-    [/^\/api\/collection\/(bulk|add-cv)$/, 'library.manage'],
+    [/^\/api\/collection\/add-cv$/, 'library.manage'],
+    // Each bulk action asks for its own permission (BULK_PERMS).
+    [/^\/api\/collection\/bulk$/, 'authed'],
     [/^\/api\/cv\/match$/, 'library.manage'],
     [/^\/api\/issue\/\d+\/metadata$/, 'library.manage'],
-    [/^\/api\/releases\/check$/, 'library.manage'],
+    // The Releases page is there for whoever downloads, and opening it checks.
+    [/^\/api\/releases\/check$/, ['library.manage', 'downloads.grab']],
     [/^\/api\/(retry-failed|clear-failed)$/, 'library.manage'],
     // The whole download queue — the view AND its controls (pause/resume/clear/
     // cancel/retry) — is download-pipeline access. A read-only viewer shouldn't
@@ -373,23 +377,8 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // way: lowercased, trailing slashes dropped. Matching the raw path let
   // /API/... skip sign-in and /x/ skip a /x$ permission rule.
   const accessPath = (req) => req.path.toLowerCase().replace(/\/+$/, '') || '/';
-  const pluginAccess = (() => {
-    let table = null;
-    return (req) => {
-      if (!table) {
-        table = registeredRoutes().map((r) => ({
-          method: r.method,
-          access: r.access || (r.method === 'get' ? 'viewer' : 'trusted'),
-          re: new RegExp('^' + r.path.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-            .replace(/\\\{[^}]+\\\}/g, '[^/]+').replace(/:[A-Za-z_]+/g, '[^/]+') + '/?$'),
-        }));
-      }
-      const m = req.method.toLowerCase();
-      const p = accessPath(req);
-      const hit = table.find((r) => r.method === m && r.re.test(p));
-      return hit ? hit.access : null;
-    };
-  })();
+  let routeTable = null;
+  const pluginAccess = (req) => (routeTable ??= routeAccess([...registeredRoutes(), ...pluginRoutes]))(req.method, accessPath(req));
   const requiredPermission = (req) => {
     const p = accessPath(req);
     if (p.startsWith('/api/auth/')) return 'authed'; // self-service: logout, password — any signed-in user
@@ -455,6 +444,31 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // Registered before the auth guard and the SPA catch-all so it always answers.
   app.get('/healthz', (req, res) => res.json({ ok: true }));
 
+  const libraryRoots = () => [...new Set([
+    ...listLibraries(db).flatMap((l) => libraryFolders(l.root_folder)),
+    ...parseRootFolders(config.rootFolders),
+  ])];
+
+  // Does a change name a series or issue of a restricted series, in its address
+  // or in its body, whichever route it is for?
+  const touchesRestricted = (path, body) => {
+    const b = body && typeof body === 'object' ? body : {};
+    const nums = (...v) => v.flat().map(Number).filter((n) => Number.isInteger(n) && n > 0);
+    const row = (id) => db.prepare('SELECT series_id FROM issues WHERE id=?').get(id)?.series_id;
+    // Read as the handler will read it: "%31" and "0x1" are 1 as well.
+    const at = (re) => { try { return nums(decodeURIComponent(re.exec(path)?.[1] ?? '')); } catch { return []; } };
+    const series = nums(b.seriesId ?? [], b.seriesIds ?? []);
+    for (const cv of nums(b.comicvineId ?? [], b.cvId ?? [])) series.push(...nums(getSeriesByCvId(db, cv)?.id ?? []));
+    const cvIssues = nums(b.cvIssueId ?? [], b.cvIssueIds ?? [], at(/^\/api\/issue\/([^/]+)\//i));
+    const issues = nums(b.issueId ?? [], b.issueIds ?? [], at(/^\/api\/queue\/(?:cancel|retry)\/([^/]+)\/?$/i));
+    for (const id of at(/^\/api\/grabs\/([^/]+)\/cancel\/?$/i)) {
+      const g = db.prepare('SELECT series_id, issue_id FROM grabs WHERE id=?').get(id);
+      series.push(...nums(g?.series_id ?? [])); issues.push(...nums(g?.issue_id ?? []));
+    }
+    series.push(...nums(issues.map((id) => row(id) ?? [])));
+    return series.some((id) => isSeriesRestricted(db, id)) || cvIssues.some((id) => isCvIssueRestricted(db, id));
+  };
+
   const anyUsers = db.prepare('SELECT EXISTS(SELECT 1 FROM users) e');
   app.use(async (req, res, next) => {
     // This middleware is async (external credential backends verify Basic
@@ -464,7 +478,8 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     // The SPA shell, its assets, and auth endpoints are public — everything
     // under /api and /plugins requires an authenticated user.
     const path = accessPath(req);
-    if (!/^\/(api|plugins)(\/|$)/.test(path)) return next();
+    // A plugin's own route needs what it declared, wherever it lives.
+    if (!/^\/(api|plugins)(\/|$)/.test(path) && !pluginAccess(req)) return next();
     if (/^\/api\/auth\/(login|register|me|providers)$/.test(path)) return next();
     if (basicCsrfBlocked(req)) return res.status(403).json({ error: 'cross-origin request refused' });
     // Resolve the route's required access BEFORE authenticating: a route
@@ -492,9 +507,23 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
       return res.status(401).json({ error: 'authentication required' });
     }
     req.user = user;
-    if (need !== 'authed' && !users.roleGrants(db, user.role, need, permCatalog)) {
-      const label = permCatalog.get(need)?.label || need;
+    if (need !== 'authed' && ![].concat(need).some((p) => users.roleGrants(db, user.role, p, permCatalog))) {
+      const first = [].concat(need)[0];
+      const label = permCatalog.get(first)?.label || first;
       return res.status(403).json({ error: `your role doesn't include the permission: ${label}` });
+    }
+    // A series this account can't see can't be changed by it either.
+    const target = /^\/api\/collection\/([^/]+)/.exec(path);
+    if (!canRestricted(req)) {
+      let id = NaN;
+      try { id = target ? Number(decodeURIComponent(target[1])) : NaN; } catch { /* not a number */ }
+      if (id && isSeriesRestricted(db, id)) return res.status(404).json({ error: 'not found' });
+      if (!SAFE_METHOD.test(req.method) && touchesRestricted(path, req.body)) return res.status(404).json({ error: 'not found' });
+    }
+    // Where the library sits on the server is for those who manage it.
+    if (/^\/api\/(collection|issues?|series|libraries|status|queue|history|blacklist)(\/|$)/.test(path) && !['library.manage', 'settings.manage'].some((p) => users.roleGrants(db, user.role, p, permCatalog))) {
+      const send = res.json.bind(res);
+      res.json = (body) => send(withoutServerPaths(body, [...libraryRoots(), config.downloadsDir, config.dataDir].filter(Boolean)));
     }
     next();
     } catch (err) { next(err); }
@@ -1074,6 +1103,9 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
       markPluginPending(r.id, wasInstalled ? 'updated' : 'installed', r.version);
       res.json({ installed: r.id, version: r.version, updated: wasInstalled, restartRequired: true, pending: pendingPluginChanges() });
     } catch (e) {
+      // In place, but its packages are missing: it shows on the page and the
+      // next start tries them again.
+      if (e?.installed) markPluginPending(entry.id, wasInstalled ? 'updated' : 'installed', entry.version);
       res.status(400).json({ error: 'install failed: ' + String(e?.message || e) });
     }
   });
@@ -1095,10 +1127,10 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     catch (e) { res.status(400).json({ error: String(e?.message || e) }); }
   });
 
-  app.post('/api/plugins/uninstall', (req, res) => {
+  app.post('/api/plugins/uninstall', async (req, res) => {
     const id = String((req.body || {}).id || '');
     try {
-      const r = uninstallPlugin(id);
+      const r = await uninstallPlugin(id);
       if (r.removed) markPluginPending(id, 'removed');
       res.json({ removed: r.removed, restartRequired: true, pending: pendingPluginChanges() });
     } catch (e) {
@@ -1288,10 +1320,22 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // ---- Manual multi-source search + grab (per issue) ----
   // Queries every enabled source that supports it; a pick is pinned to the issue
   // and downloaded via that source's normal path.
-  app.post('/api/search', async (req, res) => res.json(await searchSources(req.body || {})));
+  const found = resultMemory();
+  const withIds = (r) => (Array.isArray(r?.results) ? { ...r, results: found.remember(r.results) } : r);
+  // What to grab: our own copy of a result we showed. After a restart nothing
+  // is remembered; only someone who sets up the sources may then name one.
+  const picked = (req) => {
+    const claim = req.body?.result;
+    if (!claim) return null;
+    return found.recall(claim) || (users.roleGrants(db, req.user.role, 'settings.manage', permCatalog) ? claim : null);
+  };
+  const EXPIRED = { error: 'this search result has expired, search again' };
+  app.post('/api/search', async (req, res) => res.json(withIds(await searchSources(req.body || {}))));
   app.post('/api/search/grab', (req, res) => {
     const b = req.body || {};
     if (!b.result || !b.seriesId || !b.cvIssueId) return res.status(400).json({ error: 'seriesId, cvIssueId and result required' });
+    b.result = picked(req);
+    if (!b.result) return res.status(409).json(EXPIRED);
     // A pack result (multi-issue) is downloaded + post-processed (import each
     // missing issue); a single issue is pinned and downloaded as one file.
     if (b.result.isPack) return res.json(grabSourcePack({ source: b.result.source, seriesId: b.seriesId, result: b.result }));
@@ -1301,10 +1345,12 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   });
 
   // ---- Multi-source PACK search + grab (per series) ----
-  app.post('/api/packs/search', async (req, res) => res.json(await searchPacks(req.body || {})));
+  app.post('/api/packs/search', async (req, res) => res.json(withIds(await searchPacks(req.body || {}))));
   app.post('/api/packs/grab', async (req, res) => {
     const b = req.body || {};
     if (!b.result || !b.seriesId) return res.status(400).json({ error: 'seriesId and result required' });
+    b.result = picked(req);
+    if (!b.result) return res.status(409).json(EXPIRED);
     res.json(await grabPack({ source: b.result.source, seriesId: b.seriesId, result: b.result }));
   });
 
@@ -1383,8 +1429,8 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     res.json(r);
   });
   // Un-blacklist one release (it becomes eligible for auto-grab again).
-  app.delete('/api/blacklist/:id', (req, res) => res.json({ removed: deleteBlacklistEntry(db, Number(req.params.id)) }));
-  app.post('/api/blacklist/clear', (req, res) => res.json({ cleared: clearBlacklist(db) }));
+  app.delete('/api/blacklist/:id', (req, res) => res.json({ removed: deleteBlacklistEntry(db, Number(req.params.id), { restricted: canRestricted(req) }) }));
+  app.post('/api/blacklist/clear', (req, res) => res.json({ cleared: clearBlacklist(db, { restricted: canRestricted(req) }) }));
   // Wanted — every missing issue across the collection (paged, filterable).
   app.get('/api/wanted', (req, res) => {
     const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 200));
@@ -1432,10 +1478,14 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // POST /api/support/mobile — a phone's diagnostics report. Wrapped into a
   // support package (full when the sender is an admin, lite otherwise) and
   // sent to the hosted support service; answers with the code.
+  const mobileReports = new Map(); // user id → when they sent one
   app.post('/api/support/mobile', async (req, res) => {
     if (!supportSendMobile) return res.status(501).json({ error: 'Sending to support is not available' });
     const report = req.body && typeof req.body === 'object' ? req.body : {};
     if (JSON.stringify(report).length > 300 * 1024) return res.status(413).json({ error: 'Diagnostics report too large' });
+    const recent = (mobileReports.get(req.user.id) || []).filter((t) => Date.now() - t < 60 * 60_000);
+    if (recent.length >= 5) return res.status(429).json({ error: 'too many diagnostics reports, try again in an hour' });
+    mobileReports.set(req.user.id, [...recent, Date.now()]);
     const full = !!users.roleGrants(db, req.user.role, 'settings.manage', permCatalog);
     try {
       res.json(await supportSendMobile({ report, full, user: { id: req.user.id, role: req.user.role } }));
@@ -1450,7 +1500,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // ---- Library import ----
   app.get('/api/import', (req, res) => res.json(importState()));
   app.post('/api/import/scan', async (req, res) => res.json(await runImportScan({ fresh: !!req.body?.fresh })));
-  app.post('/api/import/run', async (req, res) => res.json(await runImport()));
+  app.post('/api/import/run', async (req, res) => res.json(await runImport({ restricted: canRestricted(req) })));
   app.post('/api/import/candidate/:id/match', (req, res) => {
     const { cvId, cvName, cvYear, cvImage } = req.body || {};
     if (!cvId) return res.status(400).json({ error: 'cvId required' });
@@ -1526,9 +1576,16 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
 
   // Bulk actions on collection series (rail multi-select): follow / unfollow /
   // download-missing / remove (keeps files — bulk file deletion is too sharp).
+  const BULK_PERMS = { follow: 'library.view', unfollow: 'library.view', 'download-missing': 'downloads.grab' };
   app.post('/api/collection/bulk', async (req, res) => {
-    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Boolean) : [];
     const action = String(req.body?.action || '');
+    const need = (Object.hasOwn(BULK_PERMS, action) && BULK_PERMS[action]) || 'library.manage';
+    if (!users.roleGrants(db, req.user.role, need, permCatalog)) {
+      return res.status(403).json({ error: `your role doesn't include the permission: ${permCatalog.get(need)?.label || need}` });
+    }
+    const seesAll = canRestricted(req);
+    const ids = (Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Boolean) : [])
+      .filter((id) => seesAll || !isSeriesRestricted(db, id));
     if (!ids.length) return res.status(400).json({ error: 'ids required' });
     if (action === 'follow' || action === 'unfollow') {
       // Personal follows — the actor's own pull list, not the monitor flag.
@@ -1626,7 +1683,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
 
   app.post('/api/queue/pause', (req, res) => { state.queue.paused = true; res.json({ paused: true }); });
   app.post('/api/queue/resume', (req, res) => { state.queue.paused = false; res.json({ paused: false }); });
-  app.post('/api/queue/clear', (req, res) => { res.json({ cleared: cancelQueued(db) }); });
+  app.post('/api/queue/clear', (req, res) => { res.json({ cleared: cancelQueued(db, { restricted: canRestricted(req) }) }); });
 
   // Filter-chip keys — the badges are independent of the active filter, so
   // switching chips never changes them.
@@ -2058,7 +2115,15 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   });
 
   app.post('/api/collection/:id/path', (req, res) => {
-    setSeriesPath(db, Number(req.params.id), req.body?.path || null);
+    const wanted = String(req.body?.path || '').trim() || null; // checked as it is saved
+    // Library folders are set by an administrator; a series can go anywhere
+    // inside them, and only with the same permission outside them or in a whole
+    // library folder (a scan would give the series every comic in it).
+    if (wanted && !users.roleGrants(db, req.user.role, 'settings.manage', permCatalog)
+      && (!rootOf(wanted, libraryRoots()) || libraryRoots().some((r) => rootOf(r, [wanted])))) {
+      return res.status(403).json({ error: 'choose a folder inside one of the library folders' });
+    }
+    setSeriesPath(db, Number(req.params.id), wanted);
     const row = getSeriesById(db, Number(req.params.id));
     res.json({ path: row?.path || null, location: row ? resolveSeriesDir(db, row) : null });
   });
@@ -2220,7 +2285,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   });
 
   app.post('/api/retry-failed', (req, res) => {
-    const requeued = requeueFailed(db);
+    const requeued = requeueFailed(db, null, { restricted: canRestricted(req) });
     if (requeued) startDownloads();
     res.json({ requeued });
   });
@@ -2231,7 +2296,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     res.json({ requeued });
   });
 
-  app.post('/api/clear-failed', (req, res) => res.json({ cleared: clearFailed(db) }));
+  app.post('/api/clear-failed', (req, res) => res.json({ cleared: clearFailed(db, { restricted: canRestricted(req) }) }));
 
   app.get('/api/settings', (req, res) => {
     res.json(getSettings());
@@ -2285,8 +2350,17 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
 
   // Plugin-contributed routes (e.g. a private catalog source's crawl/status
   // endpoints), mounted after core routes and before the SPA fallback.
+  // The rules above read the address; this is what the route that really answers
+  // asked for, when its address also fits another rule.
+  const mayUseRoute = (access) => (req, res, next) => {
+    if (access === 'public') return next();
+    if (!req.user) return res.status(401).json({ error: 'authentication required' });
+    const need = TIER_PERMS[access] || access;
+    if (need === 'authed' || users.roleGrants(db, req.user.role, need, permCatalog)) return next();
+    res.status(403).json({ error: `your role doesn't include the permission: ${permCatalog.get(need)?.label || need}` });
+  };
   for (const r of pluginRoutes) {
-    if (typeof app[r.method] === 'function') app[r.method](r.path, r.handler);
+    if (typeof app[r.method] === 'function') app[r.method](r.path, mayUseRoute(r.access || (r.method === 'get' ? 'viewer' : 'trusted')), r.handler);
   }
 
   // Client-side routes (History API): serve the app shell for any non-API,

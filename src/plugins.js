@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import config from './config.js';
 import { SERIES_TYPES, SELF_DESCRIBED_TYPES, SEARCH_MATCHERS } from './db.js';
-import { registerMetadataProvider } from './metadata.js';
+import { registerMetadataProvider, registeredProviders, registeredBlocks } from './metadata.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PLUGINS_DIR = process.env.PLUGINS_DIR || path.join(root, 'plugins');
@@ -65,7 +65,13 @@ export function markDepsComplete(pluginDir) {
 }
 // Installed before the marker existed: every declared dependency resolves.
 function depsPresent(pluginDir, deps) {
-  return Object.keys(deps).every((d) => fs.existsSync(path.join(pluginDir, 'node_modules', d, 'package.json')));
+  // npm writes its own list last. Without it, or with a package from it
+  // missing, the install was cut off however complete the top level looks.
+  let done;
+  try { done = JSON.parse(fs.readFileSync(path.join(pluginDir, 'node_modules', '.package-lock.json'), 'utf8')).packages; } catch { return false; }
+  if (!done) return false;
+  return Object.keys(deps).every((d) => fs.existsSync(path.join(pluginDir, 'node_modules', d, 'package.json')))
+    && Object.entries(done).every(([p, info]) => info?.optional || info?.link || fs.existsSync(path.join(pluginDir, p, 'package.json')));
 }
 export function ensurePluginDeps(dir, name, spawn = spawnSync) {
   try {
@@ -471,6 +477,24 @@ function readMeta(dir, name) {
   }
 }
 
+// Everything a plugin can add itself to. One that fails halfway through its
+// register() is taken out of all of them again: a plugin shown as failed must
+// not have half its routes, jobs or listeners running.
+function registrySnapshot() {
+  const lists = [sources, sourceCards, settings, startups, routes, jobs, clientAssets, permissions, authProviders,
+    credentialProviders, notifiers, indexerProviders, importHandlers, libraryScanners, bookMetadataSources, remoteMediaSources,
+    collectionFilters, mediaHandlers, mediaListeners, libraryTypes, SERIES_TYPES, SEARCH_MATCHERS, registeredProviders, registeredBlocks];
+  const before = lists.map((l) => l.length);
+  const types = new Set(SELF_DESCRIBED_TYPES);
+  const messages = structuredClone(messageCatalogs);
+  return () => {
+    for (const k of Object.keys(messageCatalogs)) delete messageCatalogs[k];
+    Object.assign(messageCatalogs, messages);
+    lists.forEach((l, i) => { l.length = before[i]; });
+    for (const t of [...SELF_DESCRIBED_TYPES]) if (!types.has(t)) SELF_DESCRIBED_TYPES.delete(t);
+  };
+}
+
 // Scan one directory for plugins/<name>/index.js and run each default export as
 // register(api) — except names in `disabled`, which are cataloged but never
 // imported. Not memoized — the caller controls invocation. A plugin that
@@ -483,8 +507,20 @@ export async function loadPluginsFromDir(dir, api = pluginApi, disabled = [], ki
   // Sweep updater leftovers: replaced installs renamed aside (Windows can't
   // delete a dir whose native DLL the old process had loaded) and dead staging
   // dirs. At boot nothing holds them, so removal succeeds now.
+  // An update that was cut off between its two renames left only the copy it
+  // had put aside: that is the plugin, so it goes back.
+  const aside = fs.readdirSync(dir).map((name) => ({ name, m: /^\.(.+)\.old-(\d+)$/.exec(name) }))
+    .filter((x) => x.m).sort((a, b) => Number(b.m[2]) - Number(a.m[2]));
+  for (const { name, m } of aside) {
+    const home = path.join(dir, m[1]);
+    if (fs.existsSync(home) || !fs.existsSync(path.join(dir, name, 'index.js'))) continue;
+    try { fs.renameSync(path.join(dir, name), home); console.warn(`Plugin "${m[1]}": an interrupted update was undone, the previous version is back`); }
+    catch (e) { console.warn(`Plugin "${m[1]}": could not restore the previous version from ${name}:`, e?.message || e); }
+  }
   for (const name of fs.readdirSync(dir)) {
-    if (/^\..+\.(old-\d+|installing)$/.test(name)) {
+    const old = /^\.(.+)\.old-\d+$/.exec(name);
+    if (old && !fs.existsSync(path.join(dir, old[1]))) continue; // the only copy left: never swept
+    if (/^\..+\.(old-\d+|removed-\d+|installing)$/.test(name)) {
       try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); }
       catch { /* still held? next boot */ }
     }
@@ -533,7 +569,10 @@ export async function loadPluginsFromDir(dir, api = pluginApi, disabled = [], ki
         continue;
       }
       currentLoadingPlugin = name;
-      try { await register(api); } finally { currentLoadingPlugin = null; }
+      const undo = registrySnapshot();
+      try { await register(api); }
+      catch (e) { undo(); for (const k of Object.keys(info.counts)) info.counts[k] = 0; throw e; }
+      finally { currentLoadingPlugin = null; }
       loadPluginLocales(dir, name);
       info.loaded = true;
       loaded.push(name);

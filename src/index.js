@@ -41,7 +41,7 @@ import { seriesDetail } from './copies.js';
 import { runCvMatch as runCvMatchLib, relinkMatchedSeries, cacheAndLink, addSeriesFromCv, refreshCvVolume, refreshAllIssueDetails, rankCandidates, rematchMismatched, mergeDuplicateSeries } from './cvmatch.js';
 import { getSeriesById, untrackSeries, getCvIssue, upsertSeries, setSeriesPath,
   ensureCvIssueRow, recordGrab, getGrab, setGrabStatus, setIssueStatus, setSeriesAliases, setSeriesType, listLibraries, libraryFolders, createLibrary, assignSeriesLibrary, seriesSearchNames,
-  clearImportCandidates, upsertImportCandidate, listImportCandidates, getImportCandidate, setImportCandidateMatch, setImportCandidateStatus, readyImportCandidates, listWantedIssues, withIssueDates, queueIssues, getCvSeries, fulfilPicks } from './db.js';
+  clearImportCandidates, upsertImportCandidate, listImportCandidates, getImportCandidate, setImportCandidateMatch, setImportCandidateStatus, readyImportCandidates, listWantedIssues, withIssueDates, restrictedSeriesIds, getSeriesByCvId, queueIssues, getCvSeries, fulfilPicks } from './db.js';
 import { searchNewznab } from './newznab.js';
 import { makeNzbClient } from './nzbclients.js';
 import { searchTorznab } from './torznab.js';
@@ -555,9 +555,11 @@ async function runImportScan({ fresh = false } = {}) {
 
 // Import the confirmed candidates: matched → a CV series; unmatched → a local
 // series. Files are indexed in place (the folder becomes the comic's location).
-async function runImport() {
+// Without `restricted`, what would change a series the caller can't see stays put.
+async function runImport({ restricted = true } = {}) {
   if (state.import.running) return { busy: true };
-  const ready = readyImportCandidates(db);
+  const hidden = restricted ? new Set() : restrictedSeriesIds(db);
+  const ready = readyImportCandidates(db).filter((c) => !(c.cv_id && hidden.has(getSeriesByCvId(db, c.cv_id)?.id)));
   if (!ready.length) return { error: 'nothing to import' };
   state.import = { running: true, phase: 'importing', done: 0, total: ready.length, imported: 0 };
   const job = startJob('import-run', 'Import library');
@@ -661,11 +663,14 @@ async function checkReleases({ week, year } = {}) {
       // this used to rely on reset every boot.
       const weekUrl = `/releases?week=${wk}&year=${yr}`;
       const told = db.prepare("SELECT 1 FROM notifications WHERE type = 'release.week' AND url = ? LIMIT 1").get(weekUrl);
-      if (r.hits > 0 && !told) {
-        const singles = (r.releases || []).filter((x) => x.tracked && !x.collected);
+      const hidden = restrictedSeriesIds(db); // everyone gets this one
+      const ours = (r.releases || []).filter((x) => x.tracked && !hidden.has(x.seriesId));
+      // Only for this week: someone looking through older ones announces nothing.
+      if (ours.length && !told && (!week || (wk === cur.week && yr === cur.year))) {
+        const singles = ours.filter((x) => !x.collected);
         const named = singles.slice(0, 3).map((x) => `${x.series} #${x.number ?? '?'}`);
         const more = singles.length - named.length;
-        const n = singles.length || r.hits;
+        const n = singles.length || ours.length;
         notifyRaw(db, { type: 'release.week', category: 'release', level: 'info',
           title: 'New releases this week',
           body: `${n} issue${n === 1 ? '' : 's'} from series you follow ship${n === 1 ? 's' : ''} this week${named.length ? ': ' + named.join(', ') + (more > 0 ? ` and ${more} more` : '') : ''}.`,
@@ -1006,8 +1011,6 @@ async function searchSources({ query, seriesId, cvIssueId, number } = {}) {
     ((b.score ?? -1) - (a.score ?? -1)) ||
     ((b.seeders ?? -1) - (a.seeders ?? -1)) ||
     ((b.size ?? 0) - (a.size ?? 0)));
-  // Give each result a stable id for the client (source + its grab token).
-  results.forEach((r, i) => { r.rid = `${r.source}:${i}`; });
   return { results: results.slice(0, 100), searched: [...searched], errors, sources: sources.map((s) => s.id) };
 }
 
@@ -1140,7 +1143,6 @@ async function searchPacks({ seriesId, query } = {}) {
   }));
   results.sort((a, b) =>
     ((b.seeders ?? -1) - (a.seeders ?? -1)) || ((b.score ?? -1) - (a.score ?? -1)) || ((b.size ?? 0) - (a.size ?? 0)));
-  results.forEach((r, i) => { r.rid = `${r.source}:${i}`; });
   return { results: results.slice(0, 100), errors, sources: sources.map((s) => s.id) };
 }
 
@@ -1346,14 +1348,17 @@ const app = createApp({
     const entry = (await fetchSourceCatalog()).find((s) => s.id === id);
     if (!entry) throw new Error('that download site is not in the catalog');
     const wasInstalled = installedOnDisk(sourcesDir()).has(entry.id);
-    const r = await installSource(entry);
+    const r = await installSource(entry).catch((e) => {
+      if (e?.installed) markPluginPending(entry.id, wasInstalled ? 'updated' : 'installed', entry.version);
+      throw e;
+    });
     markPluginPending(r.id, wasInstalled ? 'updated' : 'installed', r.version);
     return { installed: r.id, version: r.version, restartRequired: true, pending: pendingPluginChanges() };
   },
   uninstallSource: async (id) => {
     const { uninstallSource } = await import('./plugincatalog.js');
     const { markPluginPending, pendingPluginChanges } = await import('./plugins.js');
-    const r = uninstallSource(id);
+    const r = await uninstallSource(id);
     if (r.removed) markPluginPending(id, 'removed');
     return { removed: r.removed, restartRequired: true, pending: pendingPluginChanges() };
   },
@@ -1401,6 +1406,8 @@ const app = createApp({
     return sendSupportPackage(config, pkg.buffer, { version: appVersionNow(), note });
   },
   supportSendMobile: async ({ report = {}, full = false, user = null } = {}) => {
+    const { redactSecrets } = await import('./support.js');
+    report = redactSecrets(report || {});
     const mobile = { ...report, sentBy: user ? { id: user.id, role: user.role } : null, serverVersion: appVersionNow() };
     const pkg = await buildSupportPackageNow({ lite: !full, extraFiles: { 'mobile.json': JSON.stringify(mobile, null, 2) } });
     const label = [report.platform, report.app].filter(Boolean).join(' ');

@@ -224,5 +224,10 @@
   "srvCorruptArchive": "uszkodzone archiwum: {detail}",
   "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Ten adres e-mail należy już do konta, które loguje się w inny sposób. Zaloguj się raz w ten sposób, a potem spróbuj ponownie.",
   "srvDiskFull": "dysk nie przyjął więcej danych",
-  "srvLibraryFolderEmptied": "nie znaleziono komiksów tam, gdzie wcześniej były, czy dysk jest zamontowany: {detail}"
+  "srvLibraryFolderEmptied": "nie znaleziono komiksów tam, gdzie wcześniej były, czy dysk jest zamontowany: {detail}",
+  "srvResultExpired": "ten wynik wyszukiwania wygasł, wyszukaj ponownie",
+  "srvFolderOutsideLibrary": "wybierz folder wewnątrz jednego z folderów biblioteki",
+  "srvTooManyReports": "zbyt wiele raportów diagnostycznych, spróbuj ponownie za godzinę",
+  "srvBundleTooLarge": "pakiet jest zbyt duży, odmowa instalacji",
+  "srvReplyTooLarge": "więcej danych, niż dozwolono ({detail}"
 }

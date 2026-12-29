@@ -3,7 +3,8 @@
 // (name | url | apikey per line). Results carry a magnet or .torrent link plus
 // seeders, which we surface for ranking.
 import { load } from 'cheerio';
-import { parseIndexers, buildSearchUrl } from './newznab.js';
+import { parseIndexers, buildSearchUrl, MAX_FEED_BYTES } from './newznab.js';
+import { readCapped } from './readcapped.js';
 
 // An indexer that stops answering must not hold a search (and the queue worker
 // waiting on it) for the HTTP stack's 5-minute default.
@@ -111,7 +112,7 @@ export function parseTorznabJson(json, indexerName) {
 async function searchOne(indexer, query, { fetchImpl = fetch, cat = '7030', limit = 50 } = {}) {
   const res = await fetchImpl(buildSearchUrl(indexer, query, { cat, limit }), { signal: AbortSignal.timeout(INDEXER_TIMEOUT_MS), headers: { 'User-Agent': 'comic-metadata-client/1.0' } });
   if (!res.ok) throw new Error(`${indexer.name}: HTTP ${res.status}`);
-  return parseTorznab(await res.text(), indexer.name);
+  return parseTorznab(await readCapped(res, MAX_FEED_BYTES, indexer.name), indexer.name);
 }
 
 // Search every indexer; one dead indexer doesn't sink the batch. Sorted by
@@ -137,7 +138,7 @@ export async function testTorznabIndexer(indexer, { fetchImpl = fetch } = {}) {
     try { res = await fetchImpl(buildSearchUrl(indexer, 'batman', { cat, limit: 5 }), { signal: AbortSignal.timeout(INDEXER_TIMEOUT_MS), headers: { 'User-Agent': 'comic-metadata-client/1.0' } }); }
     catch (e) { return { err: `Connection failed: ${e.message}` }; }
     if (!res.ok) return { err: `HTTP ${res.status} — check the URL.` };
-    const text = await res.text().catch(() => '');
+    const text = await readCapped(res, MAX_FEED_BYTES).catch((e) => (e?.code === 'REPLY_TOO_BIG' ? Promise.reject(e) : ''));
     const em = /<error[^>]*\bdescription="([^"]*)"/i.exec(text) || /<error[^>]*\bcode="([^"]*)"/i.exec(text);
     if (em) return { err: `Indexer error: ${em[1]}` };
     if (!text.trim() || (!text.trimStart().startsWith('<') && !text.trimStart().startsWith('{'))) {

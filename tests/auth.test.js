@@ -109,7 +109,7 @@ test('roles gate routes: viewer is read-only (no download or mutate); admin rout
     // viewer: import/download history exposes the source → 403
     assert.equal((await fetch(`${base}/api/history`, { headers: V })).status, 403, 'viewer may not view download history');
     // viewer: library mutation → 403
-    const mut = await fetch(`${base}/api/collection/bulk`, { method: 'POST', headers: V, body: '{"ids":[],"action":"follow"}' });
+    const mut = await fetch(`${base}/api/collection/bulk`, { method: 'POST', headers: V, body: '{"ids":[],"action":"remove"}' });
     assert.equal(mut.status, 403);
     // viewer: admin surface → 403
     assert.equal((await fetch(`${base}/api/settings`, { headers: V })).status, 403);
@@ -194,7 +194,7 @@ test('custom roles: explicit permission sets gate exactly what they name', async
     assert.notEqual(grab.status, 403, 'downloads.grab grants download POSTs');
     assert.equal((await fetch(`${base}/api/queue`, { headers: dlH })).status, 200, 'downloads.grab grants queue visibility');
     assert.equal((await fetch(`${base}/api/history`, { headers: dlH })).status, 200, 'downloads.grab grants history visibility');
-    const mut = await fetch(`${base}/api/collection/bulk`, { method: 'POST', headers: dlH, body: '{"ids":[],"action":"follow"}' });
+    const mut = await fetch(`${base}/api/collection/bulk`, { method: 'POST', headers: dlH, body: '{"ids":[],"action":"remove"}' });
     assert.equal(mut.status, 403, 'no library.manage → mutations blocked');
     assert.equal((await fetch(`${base}/api/settings`, { headers: dlH })).status, 403);
     assert.equal((await fetch(`${base}/api/logs`, { headers: dlH })).status, 403);

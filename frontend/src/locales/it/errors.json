@@ -224,5 +224,10 @@
   "srvCorruptArchive": "archivio danneggiato: {detail}",
   "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Questo indirizzo e-mail appartiene già a un account che accede in un altro modo. Accedi una volta in quel modo, poi riprova.",
   "srvDiskFull": "il disco non ha accettato altri dati",
-  "srvLibraryFolderEmptied": "nessun fumetto trovato dove prima ce n'erano, l'unità è montata?: {detail}"
+  "srvLibraryFolderEmptied": "nessun fumetto trovato dove prima ce n'erano, l'unità è montata?: {detail}",
+  "srvResultExpired": "questo risultato di ricerca è scaduto, ripeti la ricerca",
+  "srvFolderOutsideLibrary": "scegli una cartella all'interno di una delle cartelle della libreria",
+  "srvTooManyReports": "troppi rapporti di diagnostica, riprova tra un'ora",
+  "srvBundleTooLarge": "il pacchetto è troppo grande, installazione rifiutata",
+  "srvReplyTooLarge": "più dati del consentito ({detail}"
 }

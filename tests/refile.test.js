@@ -53,6 +53,16 @@ test('refileSeries moves files into Publisher/Title (Year) with pattern names, u
   } finally { rm(); }
 });
 
+test('a file tied to no issue moves along under its own name', async () => {
+  const { root, db, series, rm } = setup();
+  try {
+    const p = path.join(root, 'junk', 'Batman c002.cbz'); fs.writeFileSync(p, 'C');
+    db.prepare('INSERT INTO library_files VALUES (?,?,?,1,NULL,1)').run(p, path.dirname(p), path.basename(p));
+    await refileSeries(db, series);
+    assert.ok(fs.existsSync(path.join(root, 'DC Comics', 'Batman (2011)', 'Batman c002.cbz')));
+  } finally { rm(); }
+});
+
 test('a second refile is a no-op — files already match', async () => {
   const { db, series, rm } = setup();
   try {

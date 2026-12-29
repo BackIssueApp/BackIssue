@@ -224,5 +224,10 @@
   "srvCorruptArchive": "アーカイブが破損しています：{detail}",
   "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "このメールアドレスは、別の方法でサインインするアカウントですでに使われています。一度その方法でサインインしてから、もう一度お試しください。",
   "srvDiskFull": "ディスクにこれ以上書き込めませんでした",
-  "srvLibraryFolderEmptied": "以前あったコミックが見つかりません。ドライブはマウントされていますか：{detail}"
+  "srvLibraryFolderEmptied": "以前あったコミックが見つかりません。ドライブはマウントされていますか：{detail}",
+  "srvResultExpired": "この検索結果は期限切れです。もう一度検索してください",
+  "srvFolderOutsideLibrary": "ライブラリフォルダー内のフォルダーを選んでください",
+  "srvTooManyReports": "診断レポートが多すぎます。1時間後にもう一度お試しください",
+  "srvBundleTooLarge": "パッケージが大きすぎるため、インストールを中止しました",
+  "srvReplyTooLarge": "許可された量を超えるデータです（{detail}"
 }

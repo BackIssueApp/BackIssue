@@ -513,8 +513,10 @@
         <Icon name="filter" size={14} /> {t('libraryPage.filters')}{#if facetCount}<span class="libx__chip-count">{facetCount}</span>{/if}
       </button>
     {/if}
-    {#if isTrusted()}
+    {#if isTrusted() || can('downloads.grab')}
       <button id="coll-select-btn" class="libx__act" class:is-active={rail.selecting} title={t('libraryPage.selectTitle')} aria-label={t('libraryPage.select')} onclick={toggleSelecting}><Icon name="check-square" size={14} /><span class="libx__lbl">{t('libraryPage.select')}</span></button>
+    {/if}
+    {#if isTrusted()}
       <button id="cvmatch-btn" class="libx__act" title={cvTitle} aria-label={cvText} disabled={cvBusy} onclick={startCvMatch}><span class="libx__cvicon"><Icon name="diamond" size={14} /></span><span class="libx__lbl">{cvText}</span></button>
       <button id="add-series-btn" class="libx__add" onclick={() => openAddModal()}><Icon name="plus" size={15} /> {t('common.add')}</button>
     {/if}
@@ -530,9 +532,10 @@
       </button>
       <button class="libx__link" onclick={() => bulk('follow')}><Icon name="star" fill size={14} /> {t('libraryPage.follow')}</button>
       <button class="libx__link" onclick={() => bulk('unfollow')}><Icon name="star" size={14} /> {t('libraryPage.unfollow')}</button>
-      <button class="libx__link" onclick={() => bulk('download-missing')}><Icon name="download" size={14} /> {t('libraryPage.downloadMissing')}</button>
+      {#if can('downloads.grab')}<button class="libx__link" onclick={() => bulk('download-missing')}><Icon name="download" size={14} /> {t('libraryPage.downloadMissing')}</button>{/if}
       <button class="libx__link" title={t('libraryPage.addToListTitle')}
         onclick={addSelectedToList}><Icon name="menu" size={14} /> {t('libraryPage.addToList')}</button>
+      {#if can('library.manage')}
       <select class="libx__movesel" title={t('libraryPage.monitoringPolicyTitle')}
         onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ''; if (v) monitorSelected(v); }}>
         <option value="">{t('libraryPage.monitoringPlaceholder')}</option>
@@ -548,6 +551,7 @@
         </select>
       {/if}
       <button class="libx__remove" onclick={() => bulk('remove')}>{t('common.remove')}</button>
+      {/if}
     </div>
   {/if}
   {/if}
@@ -669,7 +673,7 @@
             </div>
             <span class="libx-row__dim libx-col--wide" title={t('libraryPage.latestTitle')}>{s.matched ? (s.latest || '—') : '—'}</span>
             <span class="libx-row__dim libx-col--wide libx-col--right">{s.size ? humanBytes(s.size) : '—'}</span>
-            {#if isTrusted()}
+            {#if can('library.view')}
               <button class="libx-row__star" class:is-on={s.followed} title={s.followed ? t('libraryPage.followedClick') : t('libraryPage.notFollowedClick')} aria-label={s.followed ? t('libraryPage.unfollow') : t('libraryPage.follow')} onclick={(e) => { e.stopPropagation(); toggleMon(s); }}><Icon name="star" fill={!!s.followed} size={15} /></button>
             {:else}<span></span>{/if}
             {#if !rail.selecting}

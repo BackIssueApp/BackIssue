@@ -26,6 +26,8 @@ export function redactValue(key, value) {
       return parts.join('|');
     }).join('\n');
   }
+  // A webhook or push address is its own password.
+  if (/webhook|ntfy|gotify|pushover|slack|discord|telegram/i.test(String(key)) && /url|chat|topic|user/i.test(String(key))) return `[redacted ${value.length} chars]`;
   if (SECRET_KEY_RE.test(String(key)) && !KEEP_KEY_RE.test(String(key))) return `[redacted ${value.length} chars]`;
   return value;
 }
@@ -43,6 +45,8 @@ export function describeIndexers(str) {
 const TEXT_PATTERNS = [
   [/([?&](?:api_?key|apikey|key|token|access_token|secret|password|pass|passkey|auth)=)([^&\s"'<>]+)/gi, '$1[redacted]'],
   [/(https?:\/\/)([^\s\/@"']+):([^\s\/@"']+)@/gi, '$1[redacted]@'],
+  [/(https?:\/\/(?:[\w-]+\.)*(?:discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks|hooks\.slack\.com|api\.telegram\.org|ntfy\.sh)\/)[^\s"'<>]+/gi, '$1[redacted]'],
+  [/\bbi_[0-9a-f]{16,}\b/gi, '[redacted app key]'],
   [/((?:bearer|basic)\s+)[A-Za-z0-9+\/=._-]{8,}/gi, '$1[redacted]'],
 ];
 export function redactText(s) {

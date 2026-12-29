@@ -79,7 +79,7 @@ export async function planSeries(db, series, cache = new Map()) {
   // it has one, as downloads use (manga trees often skip the publisher level).
   const folderRel = seriesFolderName(snm, lib?.folder_pattern);
   const files = db.prepare(`
-    SELECT lf.path, ci.issue_number, ci.name AS issue_title, ci.cover_date
+    SELECT lf.path, ci.comicvine_id AS linked, ci.issue_number, ci.name AS issue_title, ci.cover_date
       FROM library_files lf
       LEFT JOIN cv_issues ci ON ci.comicvine_id = lf.cv_issue_id
      WHERE lf.series_id = ? AND lf.valid = 1`).all(series.id);
@@ -89,7 +89,8 @@ export async function planSeries(db, series, cache = new Map()) {
   for (const f of files) {
     if (++i % 200 === 0) await yieldLoop();
     const ext = (path.extname(f.path).slice(1) || 'cbz').toLowerCase();
-    const stem = fileStemFromPattern(snm, { issue_number: f.issue_number, title: f.issue_title, cover_date: f.cover_date }, config.filePattern);
+    // A file tied to no issue has only its own name to say what it is (a chapter, a special).
+    const stem = f.linked == null ? path.basename(f.path, path.extname(f.path)) : fileStemFromPattern(snm, { issue_number: f.issue_number, title: f.issue_title, cover_date: f.cover_date }, config.filePattern);
     if (!stem) { plan.push({ from: f.path, to: null, status: 'skip:no-name' }); continue; }
     // A library owns its folders, so a file of one of its series belongs under
     // them: the folder it is already in when that is one of them, else the

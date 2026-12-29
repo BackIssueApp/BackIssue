@@ -765,7 +765,7 @@
         <div class="listx__dtitle-wrap">
           <div class="listx__dtitle-row">
             <span class="listx__dtitle">{det.name}</span>
-            {#if isTrusted() && det.mine !== false}<button class="listx__edit" title={t('listsPage.renameList')} onclick={() => renameList(det)}><Icon name="edit" size={15} /></button>{/if}
+            {#if det.mine !== false}<button class="listx__edit" title={t('listsPage.renameList')} onclick={() => renameList(det)}><Icon name="edit" size={15} /></button>{/if}
           </div>
           <div class="listx__dsummary">{[
             t('common.nIssues', { count: fmt(rows.length) }),

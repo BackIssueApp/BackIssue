@@ -224,5 +224,10 @@
   "srvCorruptArchive": "arquivo comprimido danificado: {detail}",
   "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Este endereço de e-mail já pertence a uma conta que inicia sessão de outra forma. Inicie sessão uma vez dessa forma e tente novamente.",
   "srvDiskFull": "o disco não aceitou mais dados",
-  "srvLibraryFolderEmptied": "nenhum comic encontrado onde antes havia, a unidade está montada?: {detail}"
+  "srvLibraryFolderEmptied": "nenhum comic encontrado onde antes havia, a unidade está montada?: {detail}",
+  "srvResultExpired": "este resultado de pesquisa expirou, pesquise novamente",
+  "srvFolderOutsideLibrary": "escolha uma pasta dentro de uma das pastas da biblioteca",
+  "srvTooManyReports": "demasiados relatórios de diagnóstico, tente novamente dentro de uma hora",
+  "srvBundleTooLarge": "o pacote é demasiado grande, instalação recusada",
+  "srvReplyTooLarge": "mais dados do que o permitido ({detail}"
 }

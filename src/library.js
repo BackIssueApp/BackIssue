@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { resolveSeriesDir } from './paths.js';
 import { moveToFreeName } from './claims.js';
 import config from './config.js';
 import { findComicFiles, COMIC_RE } from './scanner.js';
@@ -120,9 +121,11 @@ export async function removeExtraCopies(db, seriesId, { dryRun = false } = {}) {
 // A folder the walk could not read (a share hiccup, EIO, a permission blip)
 // says nothing about its files: count every indexed file under it as seen so
 // the prune keeps them, rather than dropping the subtree and re-wanting it.
+// Windows does not care how a folder's letters are cased.
+const UNDER = process.platform === 'win32' ? 'lower(substr(path, 1, length(@p))) = lower(@p)' : 'substr(path, 1, length(@p)) = @p';
 function keepUnreadable(db, seen, dirs = []) {
   if (!dirs.length) return;
-  const under = db.prepare('SELECT path FROM library_files WHERE substr(path, 1, length(@p)) = @p');
+  const under = db.prepare(`SELECT path FROM library_files WHERE ${UNDER}`);
   for (const d of dirs) {
     const prefix = path.join(d, path.sep); // spelled as the walk spells its files
     for (const r of under.all({ p: prefix })) seen.add(r.path);
@@ -132,7 +135,7 @@ function keepUnreadable(db, seen, dirs = []) {
 
 function comicsUnder(db, dir) {
   const prefix = path.join(dir, path.sep);
-  return db.prepare('SELECT name FROM library_files WHERE substr(path, 1, length(@p)) = @p').all({ p: prefix }).some((r) => COMIC_RE.test(r.name));
+  return db.prepare(`SELECT name FROM library_files WHERE ${UNDER}`).all({ p: prefix }).some((r) => COMIC_RE.test(r.name));
 }
 
 // Walk the library, read each new/changed file's metadata + health into
@@ -235,7 +238,25 @@ export async function indexFolderForSeries({ db, dir, seriesId, cvId = null, dee
   // report it instead of treating it as "everything was deleted".
   const dirOk = await fs.stat(dir).then((s) => s.isDirectory()).catch(() => false);
   if (!dirOk) return { total: 0, error: `folder not found: ${dir}` };
-  const files = await findComicFiles(dir);
+  // Another series that has its own folder further down keeps what is in it.
+  const inside = (p, d) => p.length > d.length && p.startsWith(d) && /[\\/]/.test(p[d.length]);
+  const tidy = (p) => { const q = path.resolve(p); return process.platform === 'win32' ? q.toLowerCase() : q; };
+  const slash = (s) => `rtrim(replace(${s}, '\\', '/'), '/')`;
+  const near = db.prepare(`SELECT id, path FROM series WHERE path IS NOT NULL AND id != @id
+    AND lower(substr(${slash('path')}, 1, length(${slash('@dir')}))) = lower(${slash('@dir')})`).all({ id: seriesId, dir });
+  // The same for one that never had its folder set but is yours, matched or followed: its files say where it is.
+  const settled = db.prepare(`SELECT DISTINCT s.* FROM library_files f JOIN series s ON s.id = f.series_id
+    WHERE f.path > @from AND f.path < @to AND s.path IS NULL AND (s.followed = 1 OR s.cv_id IS NOT NULL) AND s.id != @id`)
+    .all({ id: seriesId, from: path.join(dir, path.sep), to: path.join(dir, path.sep).slice(0, -1) + String.fromCharCode(path.sep.charCodeAt(0) + 1) });
+  const homes = [...near, ...settled.map((s) => ({ id: s.id, path: resolveSeriesDir(db, s) }))];
+  const others = homes.map((r) => tidy(r.path)).filter((p) => inside(p, tidy(dir)));
+  // One that shares this very folder keeps the files it has.
+  const sharing = new Set(homes.filter((r) => tidy(r.path) === tidy(dir)).map((r) => r.id));
+  // What lies in some other folder further down stays with the series it is on record for.
+  const theirs = new Set(settled.map((s) => s.id)), here = tidy(dir);
+  const files = (await findComicFiles(dir)).filter((f) => !others.some((o) => inside(tidy(f.path), o))
+    && !(theirs.size && tidy(path.dirname(f.path)) !== here && theirs.has(getLibraryFile(db, f.path)?.series_id))
+    && !(sharing.size && sharing.has(getLibraryFile(db, f.path)?.series_id)));
   const memo = new Map();
   let done = 0;
   await poolWithResource(

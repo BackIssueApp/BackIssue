@@ -407,7 +407,7 @@
 
                 {:else if m.tab === 'files'}
                   {#if info.files?.length}
-                    {#each info.files as f (f.path)}
+                    {#each info.files as f, i (f.path + i)}
                       <div class="ix__file" class:is-bad={!f.valid}>
                         <div class="ix__filetop">
                           <span class="ix__fileicon" class:is-bad={!f.valid}>

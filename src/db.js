@@ -993,13 +993,15 @@ export function listBlacklist(db, { limit = 200, offset = 0 } = {}) {
 }
 
 // Remove one blacklist entry (lets that release be auto-grabbed again).
-export function deleteBlacklistEntry(db, id) {
-  return db.prepare('DELETE FROM release_blacklist WHERE id=?').run(id).changes;
+// Without `restricted`, entries of series the caller can't see are left alone.
+const blacklistVisible = (restricted) => (restricted ? '1' : 'NOT EXISTS (SELECT 1 FROM issues i JOIN series s ON s.id = i.series_id WHERE i.id = release_blacklist.issue_id AND s.restricted = 1)');
+export function deleteBlacklistEntry(db, id, { restricted = true } = {}) {
+  return db.prepare(`DELETE FROM release_blacklist WHERE id=? AND ${blacklistVisible(restricted)}`).run(id).changes;
 }
 
 // Empty the whole blacklist.
-export function clearBlacklist(db) {
-  return db.prepare('DELETE FROM release_blacklist').run().changes;
+export function clearBlacklist(db, { restricted = true } = {}) {
+  return db.prepare(`DELETE FROM release_blacklist WHERE ${blacklistVisible(restricted)}`).run().changes;
 }
 
 // Has this exact pack (by title) already been grabbed and not failed? Used to
@@ -2677,15 +2679,17 @@ export function listFollowed(db) {
 }
 
 // Re-queue every failed issue (clearing its error). Returns how many.
-export function requeueFailed(db, id = null) {
+// `restricted: false` leaves the issues of restricted series alone: whoever asks can't see them.
+const visibleOnly = (restricted) => (restricted ? '' : ' AND series_id NOT IN (SELECT id FROM series WHERE restricted=1)');
+export function requeueFailed(db, id = null, { restricted = true } = {}) {
   // All failed issues, or just one (the queue row's per-item Retry).
   if (id != null) return db.prepare("UPDATE issues SET status='queued', error=NULL WHERE status='failed' AND id=?").run(id).changes;
-  return db.prepare("UPDATE issues SET status='queued', error=NULL WHERE status='failed'").run().changes;
+  return db.prepare(`UPDATE issues SET status='queued', error=NULL WHERE status='failed'${visibleOnly(restricted)}`).run().changes;
 }
 
 // Forget failed downloads: reset them to 'pending' (available) and drop the error.
-export function clearFailed(db) {
-  return db.prepare("UPDATE issues SET status='pending', error=NULL WHERE status='failed'").run().changes;
+export function clearFailed(db, { restricted = true } = {}) {
+  return db.prepare(`UPDATE issues SET status='pending', error=NULL WHERE status='failed'${visibleOnly(restricted)}`).run().changes;
 }
 
 // Active queue: downloading first, then tagging, then queued, then failed (capped).
@@ -2706,8 +2710,8 @@ export function queuedCount(db) {
 }
 
 // Remove still-queued issues from the queue (back to pending). Returns how many.
-export function cancelQueued(db) {
-  return db.prepare("UPDATE issues SET status='pending' WHERE status='queued'").run().changes;
+export function cancelQueued(db, { restricted = true } = {}) {
+  return db.prepare(`UPDATE issues SET status='pending' WHERE status='queued'${visibleOnly(restricted)}`).run().changes;
 }
 
 export function cancelIssue(db, id) {

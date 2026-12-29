@@ -32,6 +32,24 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
   no longer counts as a deleted file either.
 - Renaming, moving and converting files keep the matches you set by hand.
 - A single manga chapter is no longer counted as the volume with the same number.
+- **A server that stops responding is restarted again.** The built-in check that watches for this was
+  not working with the default settings.
+- **Sign-in is sturdier.** Many wrong passwords from one address are slowed down without holding up
+  anyone else, a lockout ends on its own, and single sign-on works when names are very long.
+- **People who sign in through a provider sign in once more after this update** and create new API keys.
+  Accounts that were linked before could still be opened with their old password. Administrators keep
+  theirs.
+- When your session ends, the page reloads so nothing from the previous account stays on screen.
+- **Permissions match what each action does.** Bulk actions, plugin pages, series folders and restricted
+  series now check the permission for that action. People who can't manage the library no longer see
+  folder paths of the server.
+- People who may download but not change settings can follow and download from the library page.
+- **Plugins install and update more safely.** An update that is interrupted keeps the version you had, an
+  unfinished install is completed on the next start, and a plugin that fails to start is fully undone.
+- Support packages leave out notification addresses and app keys.
+- A search result has to be recent to be grabbed. After a few hours the app asks you to search again.
+- Very large replies from an indexer are refused instead of filling the server's memory.
+- Updated bundled libraries with known security problems.
 - Libraries that keep metadata beside the file keep the original .cbr.
 - An EPUB that can't be converted is refused instead of being saved under a .cbz name.
 - Converting to CBZ no longer drops parts of a page. An EPUB page with words beside its picture, or a

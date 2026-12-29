@@ -224,5 +224,10 @@
   "srvCorruptArchive": "beschadigd archief: {detail}",
   "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Dit e-mailadres hoort al bij een account dat op een andere manier inlogt. Log één keer op die manier in en probeer het opnieuw.",
   "srvDiskFull": "de schijf accepteerde geen gegevens meer",
-  "srvLibraryFolderEmptied": "geen comics gevonden waar ze eerder wel stonden, is de schijf gekoppeld: {detail}"
+  "srvLibraryFolderEmptied": "geen comics gevonden waar ze eerder wel stonden, is de schijf gekoppeld: {detail}",
+  "srvResultExpired": "dit zoekresultaat is verlopen, zoek opnieuw",
+  "srvFolderOutsideLibrary": "kies een map binnen een van de bibliotheekmappen",
+  "srvTooManyReports": "te veel diagnoserapporten, probeer het over een uur opnieuw",
+  "srvBundleTooLarge": "het pakket is te groot, installatie geweigerd",
+  "srvReplyTooLarge": "meer gegevens dan toegestaan ({detail}"
 }

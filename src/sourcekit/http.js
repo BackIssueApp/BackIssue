@@ -10,30 +10,70 @@
 //   • streaming downloads with byte progress, manual redirect hopping with
 //     per-host cookies (a download button often lands on a file host with its
 //     own Cloudflare gate), and an optional egress proxy for the file hop.
-import { request, Agent, ProxyAgent, interceptors } from 'undici';
+import dns from 'node:dns';
+import { BlockList, isIP } from 'node:net';
+import { request, Agent, ProxyAgent, interceptors, buildConnector } from 'undici';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const redirectDispatcher = new Agent().compose(interceptors.redirect({ maxRedirections: 5 }));
+const redirectDispatcher = new Agent({ connect: publicConnect }).compose(interceptors.redirect({ maxRedirections: 5 }));
 
 // A current, realistic desktop Firefox UA. When FlareSolverr solves a challenge
 // its cf_clearance cookie is bound to the UA it used, so follow-up requests
 // adopt whatever UA it reports.
 export const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0';
 
-/** Refuse loopback, private, link-local and metadata addresses. Domain names
- *  pass (these are public comic hosts); a literal internal IP does not.
+// Addresses that are never a public site.
+const INTERNAL = new BlockList();
+for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]]) INTERNAL.addSubnet(net, bits, 'ipv4');
+for (const [net, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]]) INTERNAL.addSubnet(net, bits, 'ipv6');
+// IPv6 forms that carry an IPv4 address: mapped, compatible, translated, 6to4.
+function ipv4Within(ip) {
+  const [head, tail = ''] = new URL(`http://[${ip.split('%')[0]}]/`).hostname.slice(1, -1).split('::');
+  const a = head ? head.split(':') : [], b = tail ? tail.split(':') : [];
+  const w = [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b].map((x) => parseInt(x, 16));
+  const v4 = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  if (w[0] === 0x2002) return v4(w[1], w[2]);
+  if ((w[0] === 0x64 && w[1] === 0xff9b) || (w.slice(0, 5).every((x) => x === 0) && (w[5] === 0xffff || w[5] === 0))) return v4(w[6], w[7]);
+  return w.slice(0, 4).every((x) => x === 0) && w[4] === 0xffff && w[5] === 0 ? v4(w[6], w[7]) : null;
+}
+export function internalAddress(ip) {
+  if (isIP(ip) === 4) return INTERNAL.check(ip, 'ipv4');
+  if (INTERNAL.check(ip.split('%')[0], 'ipv6')) return true;
+  const v4 = ipv4Within(ip);
+  return !!v4 && INTERNAL.check(v4, 'ipv4');
+}
+const internalName = (host) => /(^|\.)localhost\.?$/.test(host);
+const allowInternal = () => process.env.BACKISSUE_ALLOW_INTERNAL_FETCH === '1';
+
+// The last word is had when connecting: a name can lead to an internal address,
+// and so can a redirect.
+const refuse = (host) => new Error(`refusing to fetch an internal address: ${host}`);
+function publicLookup(host, opts, cb) {
+  dns.lookup(host, opts, (err, found, family) => {
+    if (!err && !allowInternal()) {
+      const all = Array.isArray(found) ? found.map((a) => a.address) : [found];
+      if (all.some(internalAddress)) return cb(refuse(host));
+    }
+    return cb(err, found, family);
+  });
+}
+const connectTo = buildConnector({ lookup: publicLookup });
+export function publicConnect(opts, cb) {
+  const host = String(opts.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!allowInternal() && (internalName(host) || (isIP(host) && internalAddress(host)))) return cb(refuse(host), null);
+  return connectTo(opts, cb);
+}
+
+/** Refuse loopback, private, link-local and metadata addresses. A name is
+ *  checked again when it is looked up (publicConnect).
  *  BACKISSUE_ALLOW_INTERNAL_FETCH=1 lifts it for tests against a local server. */
 export function assertPublicUrl(raw) {
   let u;
   try { u = new URL(String(raw)); } catch { throw new Error('invalid URL'); }
   if (!/^https?:$/.test(u.protocol)) throw new Error(`refusing non-http(s) URL: ${u.protocol}`);
-  if (process.env.BACKISSUE_ALLOW_INTERNAL_FETCH === '1') return u;
+  if (allowInternal()) return u;
   const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  const bad = host === 'localhost' || host.endsWith('.localhost')
-    || /^127\./.test(host) || host === '0.0.0.0' || host === '::1' || host === '::'
-    || /^10\./.test(host) || /^192\.168\./.test(host)
-    || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    || /^169\.254\./.test(host) || /^fe80:/i.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host);
+  const bad = internalName(host) || (isIP(host) ? internalAddress(host) : false);
   if (bad) throw new Error(`refusing to fetch an internal address: ${host}`);
   return u;
 }
@@ -220,7 +260,7 @@ export async function fetchJson(url, { method = 'GET', body = undefined, headers
 // redirects itself. An optional egress proxy routes ONLY the file download
 // through another IP (some file hosts block datacenter ranges with a 403 while
 // the site itself works). One dispatcher per proxy URL.
-const plainAgent = new Agent();
+const plainAgent = new Agent({ connect: publicConnect });
 const plainProxyDispatchers = new Map();
 function plainDispatcher(proxyUrl) {
   if (!proxyUrl) return plainAgent;
