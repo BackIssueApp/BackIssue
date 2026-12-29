@@ -1,3 +1,4 @@
+import { fillSearchIndex } from './searchIndex.js';
 import { openDb, dbVersion, backfillPeopleIndex, clearIssuesForRedownload, reconcileLibraryMembers, recordedCatalog, backfillCatalogs, libraryOfRecord, librarySources, failInterruptedPackGrabs } from './db.js';
 import { runQueue, reconcileDownloading } from './downloader.js';
 import { processPack } from './pack.js';
@@ -154,6 +155,11 @@ try { const rec = reconcileLibrary(db); if (rec.attributed || rec.pruned) consol
 // The relink yields between batches, so the server answers while it runs.
 relinkMatchedSeries(db).catch((e) => console.warn('relink failed', e?.message || e));
 backfillPeopleIndex(db).catch((e) => console.warn('people index fill failed', e?.message || e));
+// Everything on the first start after an upgrade, then whatever changed since:
+// a search indexes a few changed series itself, a big sync is caught up here.
+const indexSearch = () => fillSearchIndex(db).catch((e) => console.warn('search index fill failed', e?.message || e));
+indexSearch();
+setInterval(indexSearch, 15000).unref();
 
 const state = { crawl: { running: false }, queue: { running: false }, follow: { running: false }, updates: { running: false }, cv: { running: false }, scanFolder: { running: false }, tagFiles: { running: false }, releases: { running: false }, import: { running: false }, tools: { running: false }, refile: { running: false } };
 

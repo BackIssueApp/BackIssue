@@ -4,7 +4,7 @@
   // always-mounted (plugin bridge injects into #header-plugin-slot).
   import { untrack } from 'svelte';
   import { navigate, route } from '../lib/router.svelte.js';
-  import { rail, ui } from '../lib/store.svelte.js';
+  import { librarySort, rail, ui } from '../lib/store.svelte.js';
   import { status } from '../lib/status.svelte.js';
   import { can } from '../lib/auth.svelte.js';
   import { live } from '../lib/events.svelte.js';
@@ -42,8 +42,11 @@
   function libraryQuery() {
     const p = new URLSearchParams();
     if (rail.filter && rail.filter !== 'all') p.set('filter', rail.filter);
-    if (rail.sort && rail.sort !== 'title') p.set('sort', rail.sort);
     const q = searchValue.trim();
+    // A sort picked during a search stays for that search only.
+    const cur = new URLSearchParams(location.pathname === '/' ? location.search : '');
+    const sort = q ? (cur.get('q') && cur.get('sort')) : librarySort();
+    if (sort && (q || sort !== 'title')) p.set('sort', sort);
     if (q) p.set('q', q);
     const s = p.toString();
     return s ? '?' + s : '';

@@ -136,7 +136,8 @@ import EditMetadataModal from './components/EditMetadataModal.svelte';
     const p = new URLSearchParams(route.search);
     const filter = p.get('filter') || 'all';
     const q = p.get('q') || '';
-    const sort = p.get('sort') || librarySort();
+    // A search opens on its best matches; the saved sort is for browsing.
+    const sort = p.get('sort') || (q ? 'relevance' : librarySort());
     const library = p.get('library') || '';
     const facet = p.get('facet') || '';
     const collections = p.get('collections') === '1';

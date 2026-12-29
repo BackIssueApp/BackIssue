@@ -101,6 +101,14 @@
     return s ? '?' + s : '';
   }
 
+  // While searching, the sort belongs to that search (best match unless picked
+  // otherwise); outside one it is the saved preference.
+  function pickSort(v) {
+    if (rail.search) return setQuery({ sort: v === 'relevance' ? null : v });
+    setLibrarySort(v);
+    setQuery({ sort: v === 'title' ? null : v });
+  }
+
   function pickFilter(key) {
     navigate(location.pathname + libQuery(key), { replace: true });
   }
@@ -490,7 +498,8 @@
     </div>
     <div class="libx__actions">
     <select id="coll-sort" class="libx__sort" title={t('libraryPage.sortTitle')} value={rail.sort}
-      onchange={(e) => { const v = e.currentTarget.value; setLibrarySort(v); setQuery({ sort: v === 'title' ? null : v }); }}>
+      onchange={(e) => pickSort(e.currentTarget.value)}>
+      {#if rail.search}<option value="relevance">{t('libraryPage.sortRelevance')}</option>{/if}
       <option value="title">{t('libraryPage.sortAz')}</option>
       <option value="added">{t('libraryPage.sortAdded')}</option>
       <option value="missing">{t('libraryPage.sortMissing')}</option>

@@ -53,6 +53,12 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 
 ### Added
 
+- **A better Library search.** Words match in any order ("Guin Ursula"), accents and punctuation
+  no longer matter ("bronte" finds Brontë, "spiderman" finds Spider-Man, "batman and robin" finds
+  Batman & Robin), and a book is found by its own title when it sits inside a series. Results open
+  on the best match; the sort menu still offers the others, and your saved sort comes back when you
+  clear the search. One or two letters now match the start of a word only. Existing libraries are
+  indexed in the background after the update, and search works meanwhile.
 - **The Library search finds books by author.** Typing an author's name now brings up their ebooks
   and audiobooks, not only titles that contain it. With the Ebooks plugin, an ISBN finds its book too.
 - **Convert PDF and EPUB downloads to CBZ.** A new option under Settings → Library → File

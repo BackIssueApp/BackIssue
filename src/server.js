@@ -6,6 +6,7 @@ import fssync from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import config from './config.js';
 import { initCountWorker, workerGetRow } from './countWorker.js';
+import { updateSearchIndex } from './searchIndex.js';
 import { listSeries, listIssues, queueIssues, countByStatus, requeueFailed, clearFailed, listQueue, cancelQueued, cancelIssue, collectionSeries, collectionCounts, collectionPage, collectionJumpQuery, jumpOffsetFromRow, collectionBucketsQuery, bucketsFromRow, buildCollCountSql, collCountRowToResult, seriesCollectionDetail, setSeriesPath, getSeriesById, defaultLibrary, setDefaultLibrary, reorderLibraries, getSeriesByCvId, getCvIssue, ensureCvIssueRow, clearIssuesForRedownload, listImportHistory, listFailedGrabs, listBlacklist, deleteBlacklistEntry, clearBlacklist, listWantedIssues, activePackGrabs, listCvIssues, setSeriesRestricted, isSeriesRestricted, setSeriesType, restrictedSeriesIds, isCvIssueRestricted, createLibrary, listLibraries, libraryFolders, updateLibrary, deleteLibrary, assignSeriesLibrary, setUserFollow, updateCvSeriesUser, updateCvIssueUser, resetCvSeriesUser, resetCvIssueUser, setMonitor, setIssueWants, clearIssuePicks, wantStates, MONITOR_STATES } from './db.js';
 import { resolveSeriesDir, defaultRootedDir } from './paths.js';
 import { planSeries, refileSeries, planLibrary, canRefile } from './refile.js';
@@ -1574,6 +1575,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   const countsCache = new Map(); // key → { at, promise, refreshing }
   const COUNTS_TTL_MS = 30_000;
   const computeCounts = async (opts) => {
+    if (opts.search) updateSearchIndex(db);
     const { sql, params } = buildCollCountSql(opts);
     const off = workerGetRow(sql, params);
     const row = off ? await off : db.prepare(sql).get(params); // sync fallback if the worker is unavailable
@@ -1625,6 +1627,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     const key = JSON.stringify([opts.letter ? String(opts.letter).toUpperCase().slice(0, 1) : '*', opts.userId, opts.includeRestricted,
       opts.library ?? null, opts.search || '', opts.filter || 'all', opts.restrictIds || null, opts.excludeIds || null, opts.collectionsOnly || false]);
     const compute = async () => {
+      if (opts.search) updateSearchIndex(db);
       const { sql, params } = opts.letter ? collectionJumpQuery(opts) : collectionBucketsQuery(opts);
       const off = workerGetRow(sql, params);
       const row = off ? await off : db.prepare(sql).get(params);

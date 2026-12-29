@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { normalizeNumber } from './matcher.js';
+import { migrateSearchIndex, updateSearchIndex, searchIndexSql, PENDING_SQL } from './searchIndex.js';
 
 export function initSchema(db) {
   db.pragma('journal_mode = WAL');
@@ -309,6 +310,7 @@ function migrate(db) {
   // Stats counts the detailed rows of a cache that can run to hundreds of MB.
   db.exec('CREATE INDEX IF NOT EXISTS idx_cvissues_detail ON cv_issues(has_detail) WHERE has_detail=1');
   migratePeopleIndex(db);
+  migrateSearchIndex(db);
   backfillBuiltinCatalogs(db);
   // Pack grabs (per-series or 0-day) carry a series_id (null = whole-collection
   // 0-day pack) and kind='pack'; individual-issue grabs stay kind='issue'.
@@ -1411,20 +1413,32 @@ function collLeanCols(guard) {
 export const SEARCH_MATCHERS = [];
 
 // The Library search condition, shared by every collection query so the rows,
-// the counts and the A-Z offsets always agree. Self-described series (books,
-// audiobooks) keep their author in the publisher column; a comic's own column
-// holds its download source's publisher, which the grid never shows, so it is
-// not searched. `cvMatch` is how the caller reaches the matched volume's row.
-function searchSql(search, { guard, cvMatch = '(cv.name LIKE @q OR cv.publisher LIKE @q)' }) {
-  if (!search) return { sql: '', params: {} };
+// the counts and the A-Z offsets always agree. It is one set of series ids:
+// what the search index finds (src/searchIndex.js), what plugins match, and
+// the series changed so recently that they are not indexed yet, read from their
+// own rows. Of those, only self-described ones (books, audiobooks) have an
+// author in the publisher column; a comic's holds its download source's
+// publisher, which the grid never shows. `rank` orders best match first.
+function searchSql(search) {
+  if (!search) return { sql: '', params: {}, rank: null };
   const ids = new Set();
   for (const m of SEARCH_MATCHERS) {
     try { for (const id of m.match(String(search)) || []) ids.add(id); } catch { /* one plugin failing must not break search */ }
   }
+  const index = searchIndexSql(search);
+  const { guard } = selfTypeGuard('p.');
+  const like = (col) => `${col} LIKE @q ESCAPE '!'`; // a typed % is a percent sign
+  const own = `SELECT p.id FROM series p LEFT JOIN cv_series pcv ON pcv.comicvine_id = p.cv_id
+    WHERE (${like('p.title')} OR ${like('pcv.name')} OR ${like('pcv.publisher')} OR (${guard} AND ${like('p.publisher')}))`;
   return {
-    sql: `AND (s.title LIKE @q OR ${cvMatch} OR (${guard} AND s.publisher LIKE @q)
-        ${ids.size ? 'OR s.id IN (SELECT value FROM json_each(@searchIds))' : ''})`,
-    params: { q: `%${search}%`, ...(ids.size ? { searchIds: JSON.stringify([...ids]) } : {}) },
+    sql: `AND s.id IN (${[
+      // Nothing but punctuation typed: the index holds none, so read every row.
+      index ? index.ids : own,
+      ...(index ? [`${own} AND p.id IN (${PENDING_SQL})`] : []),
+      ...(ids.size ? ['SELECT value FROM json_each(@searchIds)'] : []),
+    ].join(' UNION ALL ')})`,
+    params: { ...index?.params, q: `%${String(search).replace(/[%_!]/g, '!$&')}%`, ...(ids.size ? { searchIds: JSON.stringify([...ids]) } : {}) },
+    rank: index?.rank || null,
   };
 }
 
@@ -1432,7 +1446,7 @@ function searchSql(search, { guard, cvMatch = '(cv.name LIKE @q OR cv.publisher 
 // follows OR (self-described) has catalog issue rows. The optional scope narrows
 // by mature-visibility / library / search. Returns the WHERE fragment + its params.
 function membershipWhere({ guard, selfTypesLen, includeRestricted = true, library = null, search = '', restrictIds = null, excludeIds = null, collectionsOnly = false, excludeSelfDescribed = false }) {
-  const find = searchSql(search, { guard });
+  const find = searchSql(search);
   const sql = `WHERE (s.followed=1 OR COALESCE(lf.file_count, 0) > 0
            OR mf.series_id IS NOT NULL
            ${selfTypesLen ? `OR (${guard} AND COALESCE(iss.bc_total, 0) > 0)` : ''})
@@ -1467,6 +1481,12 @@ const COLL_ORDERS = {
   year: 'ORDER BY CAST(year AS INTEGER) DESC, title',
   'year-asc': 'ORDER BY (year IS NULL), CAST(year AS INTEGER) ASC, title',
 };
+
+// The ORDER BY for a sort. 'relevance' only means something for a search the
+// index can rank; without one it is the title order.
+const collOrder = (sort, find) => (sort === 'relevance' && find?.rank
+  ? `ORDER BY COALESCE(${find.rank('id')}, 5), title`
+  : COLL_ORDERS[sort] || COLL_ORDERS.title);
 
 // SQL translation of every seriesMatchesFilter chip, evaluated over the wrapped
 // `coll` CTE's columns (id,title,type,cv_id,followed,my_follow,untagged,corrupt,
@@ -1549,6 +1569,7 @@ export function collCountRowToResult(keys, row) {
 // filter-INDEPENDENT (each chip tallied over the search set), total honors the
 // active filter. Replaces mapping 150k rows just to count them.
 function collCountPass(db, opts = {}) {
+  if (opts.search) updateSearchIndex(db);
   const { sql, params } = buildCollCountSql(opts);
   return collCountRowToResult(opts.keys || [], db.prepare(sql).get(params) || {});
 }
@@ -1572,6 +1593,7 @@ export const jumpOffsetFromRow = (row) => Number(row?.__total) || 0;
 // Every letter's row offset in one query, for the A-Z rail: { '#': 0, A, B, …Z }.
 // '#' (digits/symbols) is always the first bucket at 0.
 export function collectionBuckets(db, opts = {}) {
+  if (opts.search) updateSearchIndex(db);
   const { sql, params } = collectionBucketsQuery(opts);
   return bucketsFromRow(db.prepare(sql).get(params));
 }
@@ -1648,8 +1670,9 @@ function mapCollectionRow(r) {
 // mapped, so prefer collectionPage with a limit for the Library grid.
 function mapCollection(db, { search = '', sort = 'title', includeRestricted = true, userId = null, library = null, excludeSelfDescribed = false } = {}) {
   const { selfTypes, params: selfParams, guard } = selfTypeGuard('s.');
+  if (search) updateSearchIndex(db);
   const mem = membershipWhere({ guard, selfTypesLen: selfTypes.length, includeRestricted, library, search, excludeSelfDescribed });
-  const orderBy = COLL_ORDERS[sort] || COLL_ORDERS.title;
+  const orderBy = collOrder(sort, mem.find);
   // Scope the per-series rollups (files, issues) the same way as the member
   // set: without it they aggregate every issue in the catalog, on-demand
   // ebook and audiobook entries included, for a result that keeps none of them.
@@ -1690,7 +1713,8 @@ function nativeCollectionSeries(db, { filter = 'all', search = '', sort = 'title
   const native = SERIES_TYPES.filter((t) => !SELF_DESCRIBED_TYPES.has(t));
   const ntParams = {}; native.forEach((t, i) => { ntParams['nt' + i] = t; });
   const nativeList = native.length ? native.map((_, i) => '@nt' + i).join(',') : `'comic'`;
-  const find = searchSql(search, { guard, cvMatch: 'EXISTS (SELECT 1 FROM cv_series cv WHERE cv.comicvine_id = s.cv_id AND (cv.name LIKE @q OR cv.publisher LIKE @q))' });
+  if (search) updateSearchIndex(db);
+  const find = searchSql(search);
   const idRows = db.prepare(`SELECT s.id FROM series s
     WHERE (s.type IS NULL OR s.type = '' OR s.type IN (${nativeList})) AND NOT (${guard})
       AND (s.followed = 1
@@ -1703,10 +1727,10 @@ function nativeCollectionSeries(db, { filter = 'all', search = '', sort = 'title
   if (!idRows.length) return [];
   const ids = JSON.stringify(idRows.map((r) => r.id));
   const scope = 'SELECT value FROM json_each(@ids)';
-  const orderBy = COLL_ORDERS[sort] || COLL_ORDERS.title;
+  const orderBy = collOrder(sort, find);
   const rows = db.prepare(`WITH ${collCtes(scope)},
     coll AS (${collFullCols(guard)} ${COLL_JOINS} WHERE s.id IN (${scope}))
-    SELECT * FROM coll ${orderBy}`).all({ uid: userId ?? -1, ...selfParams, ids });
+    SELECT * FROM coll ${orderBy}`).all({ uid: userId ?? -1, ...selfParams, ...find.params, ids });
   return rows.map(mapCollectionRow).filter((r) => seriesMatchesFilter(r, filter));
 }
 
@@ -1738,6 +1762,7 @@ export function collectionPage(db, { keys = [], filter = 'all', limit = null, of
   const { counts, total } = keys.length
     ? collCountPass(db, { keys, filter, search, includeRestricted, userId, library, restrictIds, excludeIds, collectionsOnly, excludeSelfDescribed })
     : { counts: {}, total: null };
+  if (search && !keys.length) updateSearchIndex(db);
   // Select the page's ids in sort order (lean scan), then hydrate the full shape.
   const { selfTypes, params: selfParams, guard } = selfTypeGuard('s.');
   const { guard: guardOuter } = selfTypeGuard('');
@@ -1747,7 +1772,7 @@ export function collectionPage(db, { keys = [], filter = 'all', limit = null, of
   const mem = membershipWhere({ guard, selfTypesLen: selfTypes.length, includeRestricted, library, search, restrictIds, excludeIds, collectionsOnly, excludeSelfDescribed });
   const idParams = { uid: userId ?? -1, ...selfParams, ...stParams, ...mem.params, lim: cap, off };
   const pred = chipPredicateSql(filter, { guardOuter, seriesTypeList, params: idParams });
-  const orderBy = COLL_ORDERS[sort] || COLL_ORDERS.title;
+  const orderBy = collOrder(sort, mem.find);
   // Fast path: when the chip predicate needs only `series` columns and the sort
   // doesn't need CV rollups, the page's ids come straight off `series` with
   // indexed EXISTS probes — no lfroll/issroll materialization. Semantically
@@ -1759,6 +1784,7 @@ export function collectionPage(db, { keys = [], filter = 'all', limit = null, of
   // missing sort (cv_total-cv_owned).
   const FAST_ORDERS = {
     title: 'ORDER BY s.title',
+    relevance: mem.find.rank ? `ORDER BY COALESCE(${mem.find.rank('s.id')}, 5), s.title` : 'ORDER BY s.title',
     added: 'ORDER BY s.id DESC',
     year: 'ORDER BY CAST(s.year AS INTEGER) DESC, s.title',
     'year-asc': 'ORDER BY (s.year IS NULL), CAST(s.year AS INTEGER) ASC, s.title',
@@ -1803,7 +1829,6 @@ export function collectionPage(db, { keys = [], filter = 'all', limit = null, of
           ${selfTypes.length ? `OR (${guard} AND EXISTS(SELECT 1 FROM issues xi WHERE xi.series_id=s.id))` : ''})`;
   const idRows = fastPath
     ? db.prepare(`SELECT s.id FROM series s
-        ${search ? 'LEFT JOIN cv_series cv ON cv.comicvine_id=s.cv_id' : ''}
         WHERE ${memFast}
         ${includeRestricted ? '' : 'AND s.restricted = 0'}
         ${libTerm}
