@@ -211,7 +211,8 @@ export async function finalizeComic({ buffer, srcPath, format = 'cbz', issue, se
   const cleanPath = dest;
   if (existsSync(dest)) {
     const cid = trailingIdFromUrl(issue.url); // stable source id when present
-    dest = cid ? dest.replace(/(\.(?:cbz|cbr|pdf))$/i, ` (${cid})$1`) : uniquePath(dest);
+    const byId = cid ? dest.replace(/(\.(?:cbz|cbr|pdf))$/i, ` (${cid})$1`) : null;
+    dest = byId && !existsSync(byId) ? byId : uniquePath(dest);
   }
   let tagged = false;
   if (sidecar) {

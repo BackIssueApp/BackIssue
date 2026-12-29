@@ -89,9 +89,14 @@ test('removeAllDuplicates: drops invalid files superseded by a good copy, across
   const s = upsertSeries(db, { title: 'X', url: 'cv:1' });
   upsertLibraryFile(db, { path: '/a.cbr', dir: '/', name: 'a.cbr', size: 1, mtime: 1, valid: 0, series_id: s });
   linkFileCvIssue(db, '/a.cbr', 100);
-  upsertLibraryFile(db, { path: '/a.cbz', dir: '/', name: 'a.cbz', size: 1, mtime: 1, valid: 1, series_id: s });
-  linkFileCvIssue(db, '/a.cbz', 100);
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'lib-'));
+  const good = path.join(tmp, 'a.cbz');
+  upsertLibraryFile(db, { path: good, dir: '/', name: 'a.cbz', size: 1, mtime: 1, valid: 1, series_id: s });
+  linkFileCvIssue(db, good, 100);
+  assert.equal((await removeAllDuplicates(db)).removed, 0); // the good copy is not on disk
+  await fs.writeFile(good, 'x');
   const r = await removeAllDuplicates(db);
+  await fs.rm(tmp, { recursive: true, force: true });
   assert.equal(r.removed, 1);
   assert.equal(getLibraryFile(db, '/a.cbr'), undefined);
 });

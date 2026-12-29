@@ -8,6 +8,20 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Manga volumes could be deleted when the series title holds a number.** Downloading volumes of
+  a series such as "20th Century Boys" or "Kaiju No. 8" could read the number in the title as the
+  volume number, treat the volumes already on disk as old copies of the new one, and remove them.
+  The number is now read after the series title, and from the volume tag for manga. Comics with
+  "No. 8" in the title had the same problem. **If you run 0.9.5, please update.** Files that were
+  linked to the wrong volume are linked again on the first start; volumes that were already deleted
+  show as missing and can be downloaded again.
+- **An annual, special, one-shot or trade is no longer replaced by the issue with the same number.**
+  Downloading #1 could delete "Annual 001", "Special 001" or "TPB 01" in the same folder. Before
+  anything is removed as an old copy, its own name and tag now have to agree that it is one. "Remove
+  duplicates" follows the same rule.
+
 ## [0.9.5] — 2026-12-28
 
 ### Added

@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url';
 import config from './config.js';
 import { initCountWorker, workerGetRow } from './countWorker.js';
 import { updateSearchIndex } from './searchIndex.js';
-import { listSeries, listIssues, queueIssues, countByStatus, requeueFailed, clearFailed, listQueue, cancelQueued, cancelIssue, collectionSeries, collectionCounts, collectionPage, collectionJumpQuery, jumpOffsetFromRow, collectionBucketsQuery, bucketsFromRow, buildCollCountSql, collCountRowToResult, seriesCollectionDetail, setSeriesPath, getSeriesById, defaultLibrary, setDefaultLibrary, reorderLibraries, getSeriesByCvId, getCvIssue, ensureCvIssueRow, clearIssuesForRedownload, listImportHistory, listFailedGrabs, listBlacklist, deleteBlacklistEntry, clearBlacklist, listWantedIssues, activePackGrabs, listCvIssues, setSeriesRestricted, isSeriesRestricted, setSeriesType, restrictedSeriesIds, isCvIssueRestricted, createLibrary, listLibraries, libraryFolders, updateLibrary, deleteLibrary, assignSeriesLibrary, setUserFollow, updateCvSeriesUser, updateCvIssueUser, resetCvSeriesUser, resetCvIssueUser, setMonitor, setIssueWants, clearIssuePicks, wantStates, MONITOR_STATES } from './db.js';
+import { listSeries, listIssues, queueIssues, countByStatus, requeueFailed, clearFailed, listQueue, cancelQueued, cancelIssue, collectionSeries, collectionCounts, collectionPage, collectionJumpQuery, jumpOffsetFromRow, collectionBucketsQuery, bucketsFromRow, buildCollCountSql, collCountRowToResult, setSeriesPath, getSeriesById, defaultLibrary, setDefaultLibrary, reorderLibraries, getSeriesByCvId, getCvIssue, ensureCvIssueRow, clearIssuesForRedownload, listImportHistory, listFailedGrabs, listBlacklist, deleteBlacklistEntry, clearBlacklist, listWantedIssues, activePackGrabs, listCvIssues, setSeriesRestricted, isSeriesRestricted, setSeriesType, restrictedSeriesIds, isCvIssueRestricted, createLibrary, listLibraries, libraryFolders, updateLibrary, deleteLibrary, assignSeriesLibrary, setUserFollow, updateCvSeriesUser, updateCvIssueUser, resetCvSeriesUser, resetCvIssueUser, setMonitor, setIssueWants, clearIssuePicks, wantStates, MONITOR_STATES } from './db.js';
 import { resolveSeriesDir, defaultRootedDir } from './paths.js';
 import { planSeries, refileSeries, planLibrary, canRefile } from './refile.js';
 import { seriesFolderFromPattern, fileStemFromPattern } from './naming.js';
 import { normalizeNumber } from './matcher.js';
-import { parseIssueFromFilename } from './scanner.js';
+import { seriesDetail } from './copies.js';
+import { fileIssueKeys, seriesNaming } from './cvmatch.js';
 import { linkFilesToCv } from './cvmatch.js';
 import { getLibraryFile, linkFileCvIssue, setFileIssueOverride, clearFileIssueOverride, issuesFeaturing, dbVersion } from './db.js';
 import { testIndexer } from './newznab.js';
@@ -1823,7 +1824,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   app.get('/api/collection/:id', (req, res) => {
     // A restricted series is invisible to roles without the permission.
     if (!canRestricted(req) && isSeriesRestricted(db, Number(req.params.id))) return res.status(404).json({ error: 'not found' });
-    const d = seriesCollectionDetail(db, Number(req.params.id), req.user.id);
+    const d = seriesDetail(db, Number(req.params.id), req.user.id);
     if (!d) return res.status(404).json({ error: 'not found' });
     const row = getSeriesById(db, Number(req.params.id));
     // What ships next for this series, from the weekly release list (this
@@ -1839,9 +1840,10 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     }
     // Explain unlinked files: the number BackIssue read (tag first, then filename).
     if (Array.isArray(d.unlinkedFiles)) {
+      const naming = seriesNaming(db, Number(req.params.id));
       d.unlinkedFiles = d.unlinkedFiles.map((f) => {
-        const raw = f.ci_number || parseIssueFromFilename(f.name);
-        return { ...f, number: raw != null && raw !== '' ? normalizeNumber(raw) : null, fromTag: !!f.ci_number };
+        const number = fileIssueKeys(f, naming)[0] ?? null;
+        return { ...f, number, fromTag: number != null && number === (fileIssueKeys({ ...f, name: '' }, naming)[0] ?? null) };
       });
     }
     return res.json(d);

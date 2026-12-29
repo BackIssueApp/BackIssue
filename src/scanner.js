@@ -36,8 +36,55 @@ const VOLUME_MARK_RE = /(?<![A-Za-z0-9])v(?:ol(?:ume)?)?\.?\s*\d+(?![A-Za-z0-9])
 const ISSUE_MARK_RE = /(?<![A-Za-z0-9])(?:issue|iss|no)\.?\s*#?\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9])/i;
 const stripTags = (s) => s.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ');
 
-export function parseIssueFromFilename(name) {
-  const raw = String(name).replace(/\.(cbz|cbr|pdf|zip|rar)$/i, '');
+// The filename without the series title it starts with. A title can hold a
+// number of its own ("Kaiju No. 8", "20th Century Boys"), and that number is
+// never the issue. Punctuation, case and accents may differ; a "#" may not be
+// skipped, so "Foo #1" in a series called "Foo 1" keeps its issue.
+// Release tags in front ("[Group] Series 003") are skipped.
+const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '');
+export function withoutSeriesTitle(name, titles = []) {
+  const text = fold(name).replace(/^\s*(?:(?:\[[^\]]*\]|\([^)]*\))\s*)+(?=\S)/, '');
+  const wanted = [...new Set(titles.filter(Boolean).map((t) => fold(t).replace(/\s*\((?:19|20)\d{2}\)\s*$/, '')))]
+    .sort((a, b) => b.length - a.length);
+  for (const t of wanted) {
+    const words = t.match(/[\p{L}\p{N}]+/gu);
+    if (!words) continue;
+    const gap = t.includes('#') ? '[^\\p{L}\\p{N}]*' : '[^\\p{L}\\p{N}#]*';
+    // "Avengers 1.5" is not "Avengers 1" with more behind it; "Kaiju.No.8.003" is.
+    const decimal = /\d$/.test(words.at(-1)) ? (text.includes(' ') ? '|\\.\\d{1,2}(?!\\d)' : '|\\.(?:\\d|[1-9]\\d)(?!\\d)') : '';
+    const m = text.match(new RegExp(`^[^\\p{L}\\p{N}#]*${words.join(gap)}(?![\\p{L}\\p{N}]${decimal})`, 'iu'));
+    if (m) return text.slice(m[0].length);
+  }
+  return null;
+}
+
+// "c001-007", "Ch. 1 to 7": the chapters a volume collects.
+export const withoutChapterRanges = (s) => String(s).replace(/(?<![A-Za-z0-9])(?:c|ch|chapters?)\.?\s*[\d.]+\s*(?:[-–—&+,]|to|thru|through|and)\s*(?:c|ch|chapter)?\.?\s*\d[\d.]*/gi, ' ');
+
+// `titles` are the names the file's series goes by. With them, a number inside
+// the title is not read as the issue; a file named only after its series has
+// no number at all (unless the whole name is a number: "52.cbz").
+// `manga`: the file is a volume, so "Vol. 3" is its number unless another
+// number stands beside it ("v01 c003" is a chapter).
+export function parseIssueFromFilename(name, { titles = [], manga = false } = {}) {
+  const full = String(name).replace(/\.(cbz|cbr|pdf|zip|rar)$/i, '')
+    .replace(/(?<![A-Za-z0-9])c2c(?![A-Za-z0-9])/gi, ''); // "cover to cover", a scan tag
+  const rest = withoutSeriesTitle(full, titles);
+  if (rest != null && !/[\d½¼¾]/.test(stripTags(rest)) && !/#\s*[\d½¼¾]/.test(rest)) return /^\s*\d+\s*$/.test(stripTags(full)) ? stripTags(full).trim() : null;
+  // "002 - Part #1": the story part is not the issue, unless it is all there is.
+  const all = rest ?? full;
+  const partless = all.replace(/(?<![A-Za-z0-9])(?:part|pt)\.?\s*#\s*\d+(?:\s*of\s*\d+)?/gi, ' ');
+  const raw = /\d/.test(stripTags(partless).replace(/(?:19|20)\d{2}/g, '')) ? partless : all;
+  if (manga && !raw.includes('#')) {
+    // One chapter, also in brackets: "v01 (Chapter 030)". "v01 (c001-007)" is a whole volume.
+    const text = withoutChapterRanges(raw);
+    if (text !== raw && !/\d/.test(stripTags(text))) return null;
+    const one = text.match(/(?<![A-Za-z0-9])(?:c|ch|chapter)\.?\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9])/i);
+    if (one) return one[1];
+    const vol = stripTags(text).match(/^(.*)(?<![A-Za-z0-9])v(?:ol(?:ume)?)?\.?\s*(\d{1,3}(?:\.\d+)?)(?![A-Za-z0-9])(.*)$/i);
+    const chapter = vol && (rest != null ? /\d/ : /^\s*\d+(?:\.\d+)?[\s_–—-]*$/).test(vol[1]);
+    if (vol && !chapter && !/\d/.test(vol[3])) return vol[2];
+  }
   if (/#\s*1\/2(?!\d)/.test(raw)) return '½';
   const uni = raw.match(/#\s*(½|¼|¾)/);
   if (uni) return uni[1];
@@ -45,7 +92,15 @@ export function parseIssueFromFilename(name) {
   // volume marker must not be mistaken for it. The marker is dropped before
   // any number is read — unless it is the only number there is (a trade named
   // "Series Vol. 3" is still volume 3).
-  const explicit = stripTags(raw).match(ISSUE_MARK_RE);
+  // A "#3" beats it: "Kaiju No. 8 #003" is issue 3.
+  // Not when another number stands before it, though: "002 (2016) - Part #1" is
+  // issue 2. That is left to the rules further down.
+  const hash = raw.match(/^([^#]*)#\s*\d/);
+  const numbered = hash && /\d/.test(stripTags(hash[1]).replace(VOLUME_MARK_RE, ' '))
+    && (rest != null || /\((?:19|20)\d{2}\)/.test(hash[1]));
+  // Behind the title, "No. 2" is as clear as "Issue 2".
+  const explicit = stripTags(raw).match(rest != null ? ISSUE_MARK_RE : /(?<![A-Za-z0-9])(?:issue|iss)\.?\s*#?\s*(\d+(?:\.\d+)?)(?![A-Za-z0-9])/i)
+    || (!numbered && stripTags(raw).match(/#\s*(\d+(?:\.\d+)?)/)) || stripTags(raw).match(ISSUE_MARK_RE);
   if (explicit) return explicit[1];
   const unmarked = raw.replace(VOLUME_MARK_RE, ' ');
   const base = /\d/.test(stripTags(unmarked).replace(/(?:19|20)\d{2}/g, '')) || !/\d/.test(stripTags(raw)) ? unmarked : raw;
@@ -131,7 +186,7 @@ export function groupSeries(files, seriesFolders = []) {
       byDir.set(f.dir, g);
     }
     const base = f.name.replace(/\.(cbz|cbr|pdf)$/i, '');
-    const key = issueKey(base, parseIssueFromFilename(f.name));
+    const key = issueKey(base, parseIssueFromFilename(f.name, { titles: [g.seriesName] }));
     if (key !== '') g.present.add(key); // skip files with no usable number/edition
   }
   // Include series folders that had no comic files at all, so an empty folder is

@@ -1,8 +1,8 @@
 import { normalizeTitle, extractYear, normalizeNumber } from './matcher.js';
 import config from './config.js';
-import { upsertCvSeries, upsertCvIssue, setSeriesCv, seriesNeedingCvMatch, listCvIssues, linkFileCvIssue, getSeriesByCvId, createCvSeries, setFollowed, setMonitor, MONITOR_STATES, defaultLibrary, assignSeriesLibrary, getSeriesById, getCvSeries, setSeriesPath, mergeSeriesRows, fileIssueOverridesForSeries } from './db.js';
+import { upsertCvSeries, upsertCvIssue, setSeriesCv, seriesNeedingCvMatch, listCvIssues, linkFileCvIssue, getSeriesByCvId, createCvSeries, setFollowed, setMonitor, MONITOR_STATES, defaultLibrary, assignSeriesLibrary, getSeriesById, getCvSeries, setSeriesPath, mergeSeriesRows, fileIssueOverridesForSeries, seriesSearchNames } from './db.js';
 import { classifyId } from './metadata.js';
-import { parseIssueFromFilename } from './scanner.js';
+import { parseIssueFromFilename, withoutSeriesTitle, withoutChapterRanges } from './scanner.js';
 import { normVolume } from './cv.js';
 import { poolWithResource } from './pool.js';
 
@@ -11,14 +11,37 @@ import { poolWithResource } from './pool.js';
 // then the filename. Both are tried against the volume — a tag that reads
 // "1 (of 6)" or a filename the parser can't read must not, on its own, leave a
 // perfectly good file unlinked (and its issue "missing").
-function fileIssueKeys(f) {
+// A manga file is a volume: its tag carries the number as <Volume>, with no
+// <Number>. A four-digit Volume is a start year, and a chapter file's Volume is
+// the book it came from, so neither counts. The filename decides when it
+// starts with the series' name, since its number is then clear.
+// `naming` is seriesNaming() for the file's series.
+export function fileIssueKeys(f, naming = {}) {
   const keys = [];
-  for (const n of [f.ci_number, parseIssueFromFilename(f.name)]) {
+  const volume = naming.manga && /^\d{1,3}(\.\d+)?$/.test(String(f.ci_volume ?? '').trim())
+    && !/(?<![A-Za-z])(?:c|ch|chapter)\.?\s*\d+(?!\d*[A-Za-z])/i.test(withoutChapterRanges(f.name)) ? String(f.ci_volume).trim() : null;
+  // The chapters a volume collects say nothing about its number.
+  const name = volume == null ? f.name : withoutChapterRanges(f.name);
+  const named = parseIssueFromFilename(name, naming);
+  const clear = volume == null || withoutSeriesTitle(name, naming.titles) != null
+    || /(?<![A-Za-z0-9])v(?:ol(?:ume)?)?\.?\s*\d{1,3}(?!\d)/i.test(name)
+    || /^\s*\d+(?:\.\d+)?(?:[\s_–—-]+v(?:ol(?:ume)?)?\.?\s*\d+)?\s*\.[a-z]+$/i.test(name.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')); // "030.cbz", "030 Vol. 01.cbz"
+  for (const n of [f.ci_number, ...(clear ? [named ?? volume] : [volume, named])]) {
     if (n == null || n === '') continue;
     const k = normalizeNumber(n);
     if (k && !keys.includes(k)) keys.push(k);
   }
   return keys;
+}
+
+// What reading a number out of a series' filenames needs to know: the names
+// the series goes by (`names` are its own, `titles` adds the alternative ones),
+// and whether its files are volumes.
+export function seriesNaming(db, seriesId, cvSeriesId = null) {
+  const s = getSeriesById(db, seriesId);
+  const cv = cvSeriesId ?? s?.cv_id;
+  const names = [s?.title, cv ? getCvSeries(db, cv)?.name : null].filter(Boolean);
+  return { names, titles: [...names, ...seriesSearchNames(db, seriesId)], manga: s?.type === 'manga' };
 }
 
 // Match a series' owned files to CV issues by number and record cv_issue_id on
@@ -44,12 +67,13 @@ function linkFilesToCvBody(db, seriesId, cvSeriesId) {
   const overrides = fileIssueOverridesForSeries(db, seriesId);
   // Link ALL files (incl. invalid/corrupt ones) by number, so a corrupt copy maps
   // to its CV issue and surfaces as "corrupt" in the detail — not silently missing.
-  const files = db.prepare('SELECT path, ci_number, name, cv_issue_id FROM library_files WHERE series_id=?').all(seriesId);
+  const files = db.prepare('SELECT path, ci_number, ci_volume, name, cv_issue_id FROM library_files WHERE series_id=?').all(seriesId);
+  const naming = seriesNaming(db, seriesId, cvSeriesId);
   let linked = 0;
   for (const f of files) {
     let cvId = overrides.get(f.path) ?? null;
     if (cvId && !ids.has(cvId)) cvId = null;
-    if (!cvId) for (const k of fileIssueKeys(f)) { cvId = byNum.get(k) ?? null; if (cvId) break; }
+    if (!cvId) for (const k of fileIssueKeys(f, naming)) { cvId = byNum.get(k) ?? null; if (cvId) break; }
     if ((f.cv_issue_id ?? null) !== cvId) linkFileCvIssue(db, f.path, cvId); // skip no-op rewrites
     if (cvId) linked++;
   }
@@ -229,8 +253,9 @@ export async function refreshCvVolume(db, client, seriesId) {
  *  the yardstick for the matcher's issue-count check. */
 export function seriesMaxIssue(db, seriesId) {
   let max = null;
-  for (const f of db.prepare('SELECT ci_number, name FROM library_files WHERE series_id=? AND valid=1').all(seriesId)) {
-    for (const k of fileIssueKeys(f)) {
+  const naming = seriesNaming(db, seriesId);
+  for (const f of db.prepare('SELECT ci_number, ci_volume, name FROM library_files WHERE series_id=? AND valid=1').all(seriesId)) {
+    for (const k of fileIssueKeys(f, naming)) {
       const n = parseFloat(k);
       if (Number.isFinite(n) && n > 0 && (max == null || n > max)) max = n;
     }

@@ -1,58 +1,49 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import config from './config.js';
-import { findComicFiles, parseIssueFromFilename, COMIC_RE } from './scanner.js';
+import { findComicFiles, COMIC_RE } from './scanner.js';
 import { readArchiveInfo, verifyArchive, sidecarPath } from './archive.js';
-import { upsertLibraryFile, getLibraryFile, pruneLibraryFiles, libraryStats, linkLibraryFile, deleteLibraryFile, getCvIssue } from './db.js';
-import { normalizeNumber } from './matcher.js';
+import { upsertLibraryFile, getLibraryFile, pruneLibraryFiles, libraryStats, linkLibraryFile, deleteLibraryFile } from './db.js';
 import { poolWithResource } from './pool.js';
 import { linkFile, issueForFile } from './collection.js';
 import { linkFilesToCv, relinkMatchedSeries } from './cvmatch.js';
+import { copiesReplacedBy, supersededFiles, duplicateSets } from './copies.js';
 
 // After a fresh download lands for an issue, remove any OTHER file in the series
 // that represents the SAME issue — a re-download replaces the old copy (incl. a
 // stale/corrupt .cbr the new .cbz supersedes). Matches by CV issue id and by
 // normalized issue number, so it also catches files that were never CV-linked.
 // Never on a broken download (the old copy is the only good one), never a file
-// linked to a DIFFERENT issue, and a number match needs both or neither to be
-// an annual (Batman Annual 001 is not Batman #1).
-const isAnnual = (name) => /\bannual\b/i.test(String(name || ''));
-async function supersedeOldFiles(db, newPath, seriesId) {
+// linked to a DIFFERENT issue, and never one that says it is something else
+// (see copies.js).
+async function supersedeOldFiles(db, newPath, seriesId, known) {
   const row = getLibraryFile(db, newPath);
   if (!row || seriesId == null || !row.valid) return 0;
-  let num = null;
-  if (row.cv_issue_id != null) { const ci = getCvIssue(db, row.cv_issue_id); if (ci) num = normalizeNumber(ci.issue_number); }
-  if (!num) num = normalizeNumber(row.ci_number || parseIssueFromFilename(row.name));
-  const siblings = db.prepare('SELECT path, ci_number, name, cv_issue_id FROM library_files WHERE series_id=? AND path<>?').all(seriesId, newPath);
   let removed = 0;
-  for (const f of siblings) {
-    const sameCv = row.cv_issue_id != null && f.cv_issue_id === row.cv_issue_id;
-    const otherIssue = row.cv_issue_id != null && f.cv_issue_id != null && f.cv_issue_id !== row.cv_issue_id;
-    const sameNum = !otherIssue && num && isAnnual(f.name) === isAnnual(row.name)
-      && normalizeNumber(f.ci_number || parseIssueFromFilename(f.name)) === num;
-    if (!sameCv && !sameNum) continue;
-    try { await fs.unlink(f.path); } catch { /* already gone */ }
-    deleteLibraryFile(db, f.path);
-    removed++;
-  }
+  for (const f of copiesReplacedBy(db, row, seriesId, { known })) if (await deleteCopy(db, f.path)) removed++;
   return removed;
 }
+
+// Delete one file and its index row. A file that could not be deleted (in use,
+// no permission) is still there, so its row stays too.
+async function deleteCopy(db, p) {
+  try { await fs.unlink(p); } catch (e) {
+    if (e?.code !== 'ENOENT') { console.warn(`could not remove old copy ${p}: ${e?.message || e}`); return false; }
+  }
+  deleteLibraryFile(db, p);
+  return true;
+}
+const onDisk = (p) => fs.stat(p).then((st) => st.isFile(), () => false);
 
 // One-shot cleanup: delete invalid files that are already superseded by a valid
 // copy of the same ComicVine issue (e.g. an old corrupt .cbr left beside a good
 // re-downloaded .cbz). Removes them from disk + index. Returns how many.
 export async function removeSupersededFiles(db, seriesId) {
-  const good = new Set(
-    db.prepare('SELECT DISTINCT cv_issue_id FROM library_files WHERE series_id=? AND valid=1 AND cv_issue_id IS NOT NULL')
-      .all(seriesId).map((r) => r.cv_issue_id)
-  );
-  const bad = db.prepare('SELECT path, cv_issue_id FROM library_files WHERE series_id=? AND valid=0 AND cv_issue_id IS NOT NULL').all(seriesId);
   let removed = 0;
-  for (const f of bad) {
-    if (!good.has(f.cv_issue_id)) continue;
-    try { await fs.unlink(f.path); } catch { /* already gone */ }
-    deleteLibraryFile(db, f.path);
-    removed++;
+  for (const { file, keepers } of supersededFiles(db, seriesId)) {
+    let kept = false;
+    for (const k of keepers) if (await onDisk(k.path)) { kept = true; break; }
+    if (kept && await deleteCopy(db, file.path)) removed++;
   }
   return removed;
 }
@@ -64,10 +55,6 @@ export async function removeSupersededFiles(db, seriesId) {
 // only reports what would go. Returns the kept and removed file names so the
 // caller can show or log exactly what happened.
 export async function removeExtraCopies(db, seriesId, { dryRun = false } = {}) {
-  const rows = db.prepare(`SELECT path, name, cv_issue_id, has_metadata, page_count, size, mtime FROM library_files
-    WHERE series_id=? AND valid=1 AND cv_issue_id IS NOT NULL`).all(seriesId);
-  const byIssue = new Map();
-  for (const f of rows) { if (!byIssue.has(f.cv_issue_id)) byIssue.set(f.cv_issue_id, []); byIssue.get(f.cv_issue_id).push(f); }
   // A ".backup" / "(1)" / "copy" name marks a file some tool duplicated; when
   // copies are otherwise equal the cleanly named one is the one to keep.
   const messy = (f) => (/\.backup\b|\(\d+\)\.[a-z]+$|\bcopy\b/i.test(f.name) ? 1 : 0);
@@ -77,15 +64,18 @@ export async function removeExtraCopies(db, seriesId, { dryRun = false } = {}) {
     || ((b.size ?? 0) - (a.size ?? 0))
     || ((b.mtime ?? 0) - (a.mtime ?? 0));
   const kept = [], removed = [];
-  for (const copies of byIssue.values()) {
+  for (const set of duplicateSets(db, seriesId)) {
+    // The index can be behind the disk: never count a vanished file as the copy
+    // that is kept.
+    const copies = [];
+    for (const f of set) if (await onDisk(f.path)) copies.push(f);
     if (copies.length < 2) continue;
     copies.sort(best);
     kept.push(copies[0].name);
     for (const extra of copies.slice(1)) {
       if (!dryRun) {
-        await fs.unlink(extra.path).catch(() => {});
+        if (!await deleteCopy(db, extra.path)) continue;
         await fs.rm(sidecarPath(extra.path), { force: true }).catch(() => {});
-        deleteLibraryFile(db, extra.path);
       }
       removed.push(extra.name);
     }
@@ -271,7 +261,7 @@ export async function indexDownloadedFile(db, { path: p, seriesId, issueId = nul
   if (cvId) linkFilesToCv(db, seriesId, cvId);
   if (cvIssueId) db.prepare('UPDATE library_files SET cv_issue_id=? WHERE path=?').run(cvIssueId, p);
   // Replace any prior copy of this issue (a re-download supersedes the old file).
-  await supersedeOldFiles(db, p, seriesId);
+  await supersedeOldFiles(db, p, seriesId, cvIssueId != null);
   return true;
 }
 

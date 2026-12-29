@@ -198,7 +198,8 @@ test('removeSupersededFiles deletes invalid files that have a valid same-issue c
   // #3: corrupt .cbr + valid .cbz → the .cbr is superseded (removed).
   const cbr = path.join(root, 's3.cbr'); await fs.writeFile(cbr, Buffer.from([0]));
   upsertLibraryFile(db, { path: cbr, dir: root, name: 's3.cbr', size: 1, mtime: 1, valid: 0, series_id: sid }); linkFileCvIssue(db, cbr, 3003);
-  upsertLibraryFile(db, { path: '/s3.cbz', dir: root, name: 's3.cbz', size: 1, mtime: 1, valid: 1, series_id: sid }); linkFileCvIssue(db, '/s3.cbz', 3003);
+  const cbzPath = path.join(root, 's3.cbz'); await fs.writeFile(cbzPath, Buffer.from([0]));
+  upsertLibraryFile(db, { path: cbzPath, dir: root, name: 's3.cbz', size: 1, mtime: 1, valid: 1, series_id: sid }); linkFileCvIssue(db, cbzPath, 3003);
   // #4: only a corrupt copy → kept (not superseded).
   upsertLibraryFile(db, { path: '/s4.cbr', dir: root, name: 's4.cbr', size: 1, mtime: 1, valid: 0, series_id: sid }); linkFileCvIssue(db, '/s4.cbr', 3004);
 

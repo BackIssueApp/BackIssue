@@ -36,8 +36,9 @@ import { tagAllUntagged, convertAllCbr, unwrapNestedArchives, redownloadCorrupt,
 import { collectionStats } from './stats.js';
 import { installConsoleCapture, attachLogDb, listLogs, clearLogs, logInfo, logWarn, logError, logCounts, logCategories } from './logstore.js';
 import { startWatchdog } from './watchdog.js';
+import { seriesDetail } from './copies.js';
 import { runCvMatch as runCvMatchLib, relinkMatchedSeries, cacheAndLink, addSeriesFromCv, refreshCvVolume, refreshAllIssueDetails, rankCandidates, rematchMismatched, mergeDuplicateSeries } from './cvmatch.js';
-import { getSeriesById, seriesCollectionDetail, untrackSeries, getCvIssue, upsertSeries, setSeriesPath,
+import { getSeriesById, untrackSeries, getCvIssue, upsertSeries, setSeriesPath,
   ensureCvIssueRow, recordGrab, getGrab, setGrabStatus, setIssueStatus, setSeriesAliases, setSeriesType, listLibraries, libraryFolders, createLibrary, assignSeriesLibrary, seriesSearchNames,
   clearImportCandidates, upsertImportCandidate, listImportCandidates, getImportCandidate, setImportCandidateMatch, setImportCandidateStatus, readyImportCandidates, listWantedIssues, withIssueDates, queueIssues, getCvSeries, fulfilPicks } from './db.js';
 import { searchNewznab } from './newznab.js';
@@ -620,7 +621,7 @@ async function cleanupSeriesFiles(seriesId) {
   const removed = superseded + extra.removed;
   const title = getSeriesById(db, seriesId)?.title || 'series ' + seriesId;
   if (removed) logInfo(`Removed ${removed} duplicate file(s) from ${title}${extra.removed ? ` — kept: ${extra.kept.join(', ')}; removed: ${extra.deleted.join(', ')}` : ''}`, 'library');
-  return { removed, detail: seriesCollectionDetail(db, seriesId) };
+  return { removed, detail: seriesDetail(db, seriesId) };
 }
 
 // Check this week's new releases and cross-reference them against tracked
@@ -754,7 +755,7 @@ async function refreshVolume(seriesId) {
         else { logInfo(`Refreshed issue details for ${title}: ${res.done - res.failed}/${res.total}`, 'collection'); job.finish({ updated: res.done - res.failed, failed: res.failed }); }
       })
       .catch((e) => job.fail(e));
-    return { ...r, detailSweep: true, detail: seriesCollectionDetail(db, seriesId) };
+    return { ...r, detailSweep: true, detail: seriesDetail(db, seriesId) };
   } catch (e) { return { error: String(e?.message || e) }; }
 }
 
@@ -794,7 +795,7 @@ async function cvSetManual(seriesId, comicvineId) {
 // Set a volume's alternative search names (for indexers that name it differently).
 function setAliases(seriesId, aliases) {
   setSeriesAliases(db, Number(seriesId), aliases);
-  return { detail: seriesCollectionDetail(db, Number(seriesId)), searchNames: seriesSearchNames(db, Number(seriesId)) };
+  return { detail: seriesDetail(db, Number(seriesId)), searchNames: seriesSearchNames(db, Number(seriesId)) };
 }
 
 // A picked issue that has landed on disk: tell whoever asked for it (a

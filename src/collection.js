@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { seriesTitleCandidates, listIssues } from './db.js';
 import { scoreMatch, extractYear, normalizeTitle } from './matcher.js';
-import { matchCatalogSeries, issueKey, parseIssueFromFilename } from './scanner.js';
+import { matchCatalogSeries, issueKey } from './scanner.js';
+import { fileIssueKeys, seriesNaming } from './cvmatch.js';
 
 const RANK = { high: 3, medium: 2, low: 1, none: 0 };
 
@@ -44,7 +45,10 @@ function resolveSeries(db, f, memo) {
 
 // The issue of `seriesId` a file is, by number (edition-aware).
 export function issueForFile(db, seriesId, f, memo = null) {
-  const num = (f.ci_number != null && String(f.ci_number) !== '') ? String(f.ci_number) : parseIssueFromFilename(f.name);
+  const nk = `n:${seriesId}`;
+  const naming = memo?.get(nk) ?? seriesNaming(db, seriesId);
+  memo?.set(nk, naming);
+  const num = fileIssueKeys(f, naming)[0];
   if (num == null || num === '') return null;
   const k = `i:${seriesId}`;
   let issues = memo?.get(k);

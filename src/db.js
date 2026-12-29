@@ -1984,7 +1984,7 @@ export function seriesCollectionDetail(db, id, userId = null) {
       wanted: wantedBy.size, picks,
       // Present on disk but tied to no issue — the UI shows these so a file
       // that reads as "missing" is explained rather than invisible.
-      unlinkedFiles: files.filter((f) => f.cv_issue_id == null && f.issue_id == null).map((f) => ({ ...asFile(f), ci_number: f.ci_number })),
+      unlinkedFiles: files.filter((f) => f.cv_issue_id == null && f.issue_id == null).map((f) => ({ ...asFile(f), ci_number: f.ci_number, ci_volume: f.ci_volume })),
     };
   }
 
