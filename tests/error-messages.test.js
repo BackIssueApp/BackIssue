@@ -72,4 +72,7 @@ test('a server message with a detail reaches the reader translated', () => {
   assert.equal(translateServerMessage('folder not found: /comics/x'), 'dossier introuvable : /comics/x');
   assert.equal(translateServerMessage('cancelled by user'), 'annulé par l’utilisateur');
   assert.equal(translateServerMessage('something nobody catalogued'), 'something nobody catalogued');
+  // Also one of several sentences: every entry finds its own text.
+  const [en, fr] = [catalog('en'), catalog('fr')];
+  for (const [k, v] of Object.entries(en)) if (!v.includes('{')) assert.equal(translateServerMessage(v), fr[k], v);
 });

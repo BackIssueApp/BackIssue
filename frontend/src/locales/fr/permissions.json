@@ -18,7 +18,7 @@
     "manage": { "label": "Paramètres et indexeurs", "description": "Modifier les paramètres de l'application et les indexeurs, lancer des tests de connexion" }
   },
   "users": {
-    "manage": { "label": "Utilisateurs et rôles", "description": "Créer et gérer les comptes, les rôles et les permissions" }
+    "manage": { "label": "Utilisateurs et rôles", "description": "Créer et gérer les comptes, les rôles et les permissions. Toute personne disposant de cette autorisation peut aussi se nommer administrateur." }
   },
   "plugins": {
     "manage": { "label": "Plugins et redémarrage", "description": "Activer/désactiver les plugins et redémarrer l'application" }

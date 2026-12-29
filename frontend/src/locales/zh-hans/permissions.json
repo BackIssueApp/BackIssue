@@ -38,7 +38,7 @@
   "users": {
     "manage": {
       "label": "用户和角色",
-      "description": "创建和管理账户、角色及权限"
+      "description": "创建和管理账户、角色及权限。拥有此权限的人也可以将自己设为管理员。"
     }
   },
   "plugins": {

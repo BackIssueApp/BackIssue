@@ -221,5 +221,6 @@
   "srvPackPartlyImported": "not everything was imported, so the download was left in the client: {detail}",
   "srvPackNoComicsInDownload": "no comic files found in the finished download",
   "srvPackRestKept": "not everything was imported, so the download was kept: {detail}",
-  "srvCorruptArchive": "corrupt archive: {detail}"
+  "srvCorruptArchive": "corrupt archive: {detail}",
+  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "This email address already belongs to an account that signs in another way. Sign in that way once, then try again."
 }

@@ -18,7 +18,7 @@
     "manage": { "label": "Instellingen en indexers", "description": "App-instellingen en indexers wijzigen en verbindingstests uitvoeren" }
   },
   "users": {
-    "manage": { "label": "Gebruikers en rollen", "description": "Accounts, rollen en rechten aanmaken en beheren" }
+    "manage": { "label": "Gebruikers en rollen", "description": "Accounts, rollen en rechten aanmaken en beheren. Wie dit heeft, kan zichzelf ook beheerder maken." }
   },
   "plugins": {
     "manage": { "label": "Plugins en herstart", "description": "Plugins in- of uitschakelen en de app herstarten" }

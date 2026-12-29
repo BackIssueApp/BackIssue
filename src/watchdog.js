@@ -37,10 +37,17 @@ export function fmtMb(n) { return `${Math.round(n / 1048576)} MB`; }
 
 /** Start the watchdog from the main thread. `log` takes { info, warn }. */
 export function startWatchdog(opts = {}) {
-  const o = { ...defaults, ...opts };
+  // A setting that is missing or makes no sense falls back to its default: an
+  // undefined window compared as NaN, which never fires.
+  const o = { ...opts };
+  for (const [k, v] of Object.entries(defaults)) {
+    if (!Number.isFinite(o[k]) || o[k] < 0 || (o[k] === 0 && k !== 'memLogMs')) o[k] = v;
+  }
+  o.pingMs = Math.min(o.pingMs, o.stallMs / 4); // several pings fit in one window
   const log = o.log || console;
+  const checkMs = Math.max(250, Math.min(o.pingMs, o.stallMs / 4));
   const worker = new Worker(fileURLToPath(import.meta.url), {
-    workerData: { stallMs: o.stallMs, heapFrac: o.heapFrac, heapStallMs: o.heapStallMs, checkMs: Math.max(250, Math.min(o.pingMs, o.stallMs / 4)) },
+    workerData: { stallMs: o.stallMs, heapFrac: o.heapFrac, heapStallMs: o.heapStallMs, checkMs },
     // Workers inherit the parent's node flags; ones that only make sense for
     // string input (`--input-type`, from `node -e`) would fail the worker.
     execArgv: process.execArgv.filter((a) => !a.startsWith('--input-type')),
@@ -69,7 +76,7 @@ export function startWatchdog(opts = {}) {
     }
   }, o.pingMs);
   timer.unref();
-  return { stop() { clearInterval(timer); worker.terminate().catch(() => {}); } };
+  return { settings: { stallMs: o.stallMs, checkMs }, stop() { clearInterval(timer); worker.terminate().catch(() => {}); } };
 }
 
 /** The worker side: judge the pings, kill when they stop. Exported for tests. */

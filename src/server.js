@@ -57,7 +57,10 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // the real client — makes per-client rate limiting and the Secure-cookie
   // decision correct. Off by default so a DIRECT deploy never trusts a
   // spoofed X-Forwarded-For. Set trustProxy to true / a hop count / a subnet.
-  if (config.trustProxy) app.set('trust proxy', config.trustProxy);
+  if (config.trustProxy) {
+    try { app.set('trust proxy', config.trustProxy); }
+    catch (e) { console.warn(`TRUST_PROXY "${config.trustProxy}" is not a hop count, address or subnet, so it is ignored (${e?.message || e})`); }
+  }
   // JSON body cap. Express's 100kb default is too small for the KOReader
   // plugin's reading-event uploads (2,000 page turns ≈ 127kb), which would
   // then fail on every sync; 1mb bounds memory per request with room to spare.
@@ -103,6 +106,8 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   users.initUserTables(db);
   lists.initListTables(db);
   notifications.initNotificationTables(db);
+  const firstAdmin = db.prepare("SELECT id FROM users WHERE role='admin' AND disabled=0 ORDER BY id LIMIT 1").get();
+  if (firstAdmin) lists.adoptOwnerlessLists(db, firstAdmin.id);
   // Plugins (and core call sites) raise notifications through this — the
   // module owns persistence + webhook dispatch.
   app.locals.notify = (event) => notifications.notify(db, event);
@@ -154,8 +159,13 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // Failed logins from one address, across all usernames, before it is locked.
   // Generous: behind a proxy without trustProxy every client shares one address.
   const IP_LOCK_AFTER = 30;
+  const ipKeyOf = (req) => `address ${req.ip || '?'}`; // no user name can spell this one
+  const signInFailed = (req, key) => {
+    users.authFailed(key);
+    users.authFailed(ipKeyOf(req), { after: IP_LOCK_AFTER, forgetAfterMs: 15 * 60_000 });
+  };
 
-  const resolveUser = (req) => {
+  const resolveUser = async (req) => {
     const token = readCookie(req);
     if (token) {
       const u = users.sessionUser(db, token);
@@ -171,42 +181,77 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     if (readCookie(req, NOBASIC) === '1') return null; // logged out: ignore cached Basic
     if (hdr.startsWith('Basic ')) {
       const [name, ...rest] = Buffer.from(hdr.slice(6), 'base64').toString().split(':');
-      const key = authKey(req, name);
-      if (users.authBlockedFor(key)) return null; // locked out → plain 401, no scrypt spend
-      // A personal API key as the Basic password: for clients that only speak
-      // Basic (OPDS readers), and the way in when password login is off. The
-      // username must be the key owner's (or blank). Anything else falls
-      // through to the password check (a password may start with bi_ too).
-      const secret = rest.join(':');
-      if (secret.startsWith('bi_')) {
-        const ku = users.apiKeyUser(db, secret);
-        if (ku && (!name || name.toLowerCase() === String(ku.username).toLowerCase())) { users.authSucceeded(key); return ku; }
-      }
-      const u = users.verifyBasicCached(db, name, secret);
-      if (u) users.authSucceeded(key); else users.authFailed(key);
-      // Same rule as the sign-in form: with password login off (SSO-only),
-      // only admins may still use a password. Others use an API key.
-      if (u && config.passwordLoginDisabled && u.role !== 'admin') return null;
-      return u;
+      return resolveBasic(req, name, rest.join(':'));
     }
     return null;
   };
 
-  // External credential backends (a WHMCS/LDAP plugin) also verify HTTP Basic
-  // credentials — so an OPDS reader, or any Basic client, signs in with the
-  // very same account it uses on the web login form. This runs ONLY after
-  // local Basic verification has already missed (resolveUser returned null)
-  // and a provider is registered. The verified pair is cached for a few
-  // minutes so we don't call the backend on every request (Basic is re-sent on
-  // each one) — mirroring verifyBasicCached for local passwords.
-  const providerBasicCache = new Map(); // name+passwordHash -> { user, until }
-  const verifyBasicViaProviders = async (username, password) => {
-    const ck = `${String(username).toLowerCase()}:${crypto.createHash('sha256').update(String(password)).digest('hex')}`;
+  // With password login off (SSO-only), only admins may still use a password,
+  // the same as on the sign-in form. Others use an API key.
+  const mayUsePassword = (u) => !config.passwordLoginDisabled || u.role === 'admin';
+  const resolveBasic = async (req, name, secret) => {
+    const key = authKey(req, name);
+    if (users.authBlockedFor(key)) return null; // locked out → plain 401, no password check
+    // A personal API key as the Basic password: for clients that only speak
+    // Basic (OPDS readers), and the way in when password login is off. The
+    // username must be the key owner's (or blank). Anything else falls
+    // through to the password check (a password may start with bi_ too).
+    if (secret.startsWith('bi_')) {
+      const ku = users.apiKeyUser(db, secret);
+      if (ku && (!name || name.toLowerCase() === String(ku.username).toLowerCase())) { users.authSucceeded(key); return ku; }
+    }
+    // A pair verified a moment ago needs no check, whatever else this address
+    // is doing.
+    const known = users.basicCached(db, name, secret);
+    if (known && mayUsePassword(known)) { users.authSucceeded(key); return known; }
+    const knownExternal = providerCached(name, secret);
+    if (knownExternal) { users.authSucceeded(key); return knownExternal; }
+    if (users.authBlockedFor(ipKeyOf(req))) return null;
+    const LOCKED = {}, FULL = {};
+    const local = await users.withPasswordSlot(async () => (
+      // Others from this address may have failed while this one waited.
+      users.authBlockedFor(key) || users.authBlockedFor(ipKeyOf(req)) ? LOCKED : users.verifyBasic(db, name, secret)
+    ), LOCKED);
+    if (local === LOCKED) return null;
+    if (local && mayUsePassword(local)) { users.authSucceeded(key); return local; }
+    // External credential backends (a WHMCS/LDAP plugin) verify Basic too, so
+    // an OPDS reader signs in with the same account as on the web login form.
+    const external = await users.withProviderSlot(async () => (
+      users.authBlockedFor(key) || users.authBlockedFor(ipKeyOf(req)) ? LOCKED : providerCached(name, secret) || verifyBasicViaProviders(name, secret)
+    ), FULL);
+    if (external === LOCKED) return null;
+    if (external === FULL) { if (!local) signInFailed(req, key); return null; } // a wrong password counts all the same
+    if (external) { users.authSucceeded(key); return external; }
+    if (!local) signInFailed(req, key);
+    return null;
+  };
+
+  // A pair a backend verified is remembered for a few minutes, so the backend
+  // isn't called on every request. Only the account id is kept: its role and
+  // state are read fresh each time.
+  const providerBasicCache = new Map(); // name+passwordHash -> { id, until }
+  const providerKey = (username, password) =>
+    `${String(username).toLowerCase()}:${crypto.createHash('sha256').update(String(password)).digest('hex')}`;
+  const providerCached = (username, password) => {
+    const ck = providerKey(username, password);
     const hit = providerBasicCache.get(ck);
-    if (hit && hit.until > Date.now()) return hit.user;
+    if (!hit) return null;
+    const user = hit.until > Date.now() ? users.getUser(db, hit.id) : null;
+    if (!user || user.disabled) { providerBasicCache.delete(ck); return null; }
+    return user;
+  };
+  // A backend that does not answer must not hold a sign-in for ever.
+  const answerOf = (provider, username, password) => {
+    let timer;
+    return Promise.race([
+      provider(String(username || ''), String(password || '')),
+      new Promise((resolve) => { timer = setTimeout(resolve, 20_000, null); timer.unref?.(); }),
+    ]).finally(() => clearTimeout(timer));
+  };
+  const verifyBasicViaProviders = async (username, password) => {
     for (const provider of registeredCredentialProviders()) {
       let identity = null;
-      try { identity = await provider(String(username || ''), String(password || '')); }
+      try { identity = await answerOf(provider, username, password); }
       catch { /* the provider logs its own errors; treat as no match */ }
       if (identity && identity.subject) {
         // Matched this backend: provision/link the local account (same path as
@@ -215,26 +260,12 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
         try { user = users.resolveExternalUser(db, { defaultRole: 'viewer', ...identity }); }
         catch { user = null; }
         if (!user || user.disabled) return null;
-        providerBasicCache.set(ck, { user, until: Date.now() + 5 * 60_000 });
-        if (providerBasicCache.size > 500) providerBasicCache.clear(); // crude cap
+        if (providerBasicCache.size >= 500) providerBasicCache.delete(providerBasicCache.keys().next().value);
+        providerBasicCache.set(providerKey(username, password), { id: user.id, until: Date.now() + 5 * 60_000 });
         return user;
       }
     }
     return null;
-  };
-  const resolveUserViaProviders = async (req) => {
-    const hdr = String(req.headers.authorization || '');
-    if (!hdr.startsWith('Basic ')) return null;         // only Basic falls through
-    if (readCookie(req, NOBASIC) === '1') return null;   // logged out: ignore cached Basic
-    if (!registeredCredentialProviders().length) return null;
-    const [name, ...rest] = Buffer.from(hdr.slice(6), 'base64').toString().split(':');
-    const key = authKey(req, name);
-    if (users.authBlockedFor(key)) return null;          // respect the lockout; don't probe the backend
-    const user = await verifyBasicViaProviders(name, rest.join(':'));
-    // resolveUser already recorded this key's local-Basic miss for the request;
-    // only a provider SUCCESS needs to clear it. A miss leaves that one failure.
-    if (user) users.authSucceeded(key);
-    return user;
   };
 
   // ---- permission catalog + per-request resolution -------------------------
@@ -385,11 +416,28 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   const basicCsrfBlocked = (req) => {
     if (SAFE_METHOD.test(req.method)) return false;
     if (!String(req.headers.authorization || '').startsWith('Basic ')) return false;
-    const origin = req.headers.origin || (req.headers.referer ? new URL(req.headers.referer).origin : '');
+    const origin = req.headers.origin || req.headers.referer;
     if (!origin) return false; // scripts/tools: no Origin → allow
     const host = req.headers['x-forwarded-host'] || req.headers.host;
-    try { return new URL(origin).host !== host; } catch { return true; }
+    try { return new URL(origin).host !== host; } catch { return true; } // unreadable → refuse
   };
+  // SameSite=Lax keeps the session cookie from other sites, but not from another
+  // subdomain of this one. The browser states where a request came from; a
+  // proxy that rewrites the host name can't confuse that.
+  // Without HTTPS browsers leave that out; then the Origin decides, where it is
+  // clearly another host under the same domain.
+  const fromSibling = (req) => {
+    const site = req.headers['sec-fetch-site'];
+    if (site) return /^(same-site|cross-site)$/.test(String(site));
+    try {
+      const from = new URL(req.headers.origin || req.headers.referer).hostname;
+      const here = new URL(`http://${req.headers['x-forwarded-host'] || req.headers.host}`).hostname;
+      const parent = (h) => (/^[\d.]+$|:/.test(h) ? null : h.split('.').slice(-2).join('.'));
+      return from !== here && from.includes('.') && parent(from) !== null && parent(from) === parent(here);
+    } catch { return false; } // none given, or not readable
+  };
+  const cookieCsrfBlocked = (req) => !SAFE_METHOD.test(req.method) && fromSibling(req)
+    && !!readCookie(req) && !req.headers['x-api-key'] && !req.headers.authorization;
 
   // Routes that opted into a Basic challenge (machine catalogs like OPDS). On a
   // 401 for one of these we advertise WWW-Authenticate: Basic so external
@@ -424,6 +472,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     // session — the browser reaches it while signed out.
     const need = requiredPermission(req);
     if (need === 'public') return next();
+    if (cookieCsrfBlocked(req)) return res.status(403).json({ error: 'cross-origin request refused' });
     // No accounts yet: the server is waiting for its admin. The web app shows
     // the create-account screen (only /api/auth/* above is reachable); every
     // other API and plugin request is refused, so a server exposed before
@@ -437,11 +486,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
       }
       return res.status(401).json({ error: 'create the first account to finish setting up BackIssue', setupRequired: true });
     }
-    // Session cookie / API key / local-password Basic first (synchronous); an
-    // unmatched Basic request then falls through to external credential
-    // backends (WHMCS/LDAP) so those users reach the API and OPDS too.
-    let user = resolveUser(req);
-    if (!user) user = await resolveUserViaProviders(req);
+    const user = await resolveUser(req);
     if (!user) {
       if (wantsBasicChallenge(req)) res.set('WWW-Authenticate', 'Basic realm="BackIssue"');
       return res.status(401).json({ error: 'authentication required' });
@@ -464,11 +509,11 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   const publicUser = (u) => u
     ? { id: u.id, username: u.username, role: u.role, permissions: users.rolePermissions(db, u.role, permCatalog), hideMature: !!u.hide_mature, lang: u.lang || null }
     : null;
-  app.get('/api/auth/me', (req, res) => {
+  app.get('/api/auth/me', async (req, res) => {
     if (!anyUsers.get().e) {
       return res.json({ openMode: true, user: { id: 0, username: 'local', role: 'admin', permissions: ['*'] } });
     }
-    const u = resolveUser(req);
+    const u = await resolveUser(req);
     res.json({
       openMode: false,
       registration: !!config.allowRegistration,
@@ -513,10 +558,14 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     }
     const key = authKey(req, 'register');
     const wait = users.authBlockedFor(key);
-    if (wait) return res.status(429).json({ error: `too many attempts — try again in ${wait}s` });
+    // New accounts from one address: ten, then one every few minutes.
+    const madeKey = authKey(req, 'registered*');
+    const made = first ? 0 : users.authBlockedFor(madeKey);
+    if (wait || made) return res.status(429).json({ error: `too many attempts — try again in ${Math.max(wait, made)}s` });
     try {
       const u = users.createUser(db, { username, password, role: first ? 'admin' : 'viewer' });
       users.authSucceeded(key);
+      if (!first) users.authFailed(madeKey, { after: 10, forgetAfterMs: 3600_000 });
       const token = users.createSession(db, u.id);
       setSessionCookie(req, res, token);
       res.json({ user: publicUser(u) });
@@ -530,10 +579,12 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     const key = authKey(req, username);
     // A second, per-address bucket: the (address, username) one alone let one
     // address try any number of usernames a few times each.
-    const ipKey = `${req.ip || '?'}|*`;
-    const wait = Math.max(users.authBlockedFor(key), users.authBlockedFor(ipKey));
+    const waitNow = () => Math.max(users.authBlockedFor(key), users.authBlockedFor(ipKeyOf(req)));
+    const wait = waitNow();
     if (wait) return res.status(429).json({ error: `too many attempts — try again in ${wait}s` });
-    const u = await users.verifyCredentialsAsync(db, username, password);
+    const BUSY = {};
+    const u = await users.withPasswordSlot(() => (waitNow() ? BUSY : users.verifyCredentialsAsync(db, username, password)), BUSY);
+    if (u === BUSY) return res.status(429).json({ error: `too many attempts — try again in ${waitNow() || 5}s` });
     if (u) {
       // Password login can be disabled (SSO-only), but admins keep a password
       // escape hatch so a broken IdP can't lock everyone out.
@@ -549,21 +600,25 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     // LDAP). Each verifies the password against its own system; the first to
     // return a VERIFIED identity signs the user in via the external-identity
     // link/provision path.
-    for (const provider of registeredCredentialProviders()) {
-      let identity = null;
-      try { identity = await provider(String(username || ''), String(password || '')); }
-      catch { /* the provider logs its own errors; treat as no-match */ }
-      if (identity && identity.subject) {
-        users.authSucceeded(key);
-        try {
-          return res.json({ user: app.locals.issueSession(req, res, { defaultRole: 'viewer', ...identity }) });
-        } catch (e) {
-          return res.status(e?.status || 403).json({ error: String(e?.message || e) });
-        }
+    const identity = await users.withProviderSlot(async () => {
+      if (waitNow()) return BUSY;
+      for (const provider of registeredCredentialProviders()) {
+        try { const id = await answerOf(provider, username, password); if (id?.subject) return id; }
+        catch { /* the provider logs its own errors; treat as no-match */ }
+      }
+      return null;
+    }, BUSY);
+    if (identity === BUSY && !waitNow()) signInFailed(req, key); // the queue is full: a wrong password counts all the same
+    if (identity === BUSY) return res.status(429).json({ error: `too many attempts — try again in ${waitNow() || 5}s` });
+    if (identity) {
+      users.authSucceeded(key);
+      try {
+        return res.json({ user: app.locals.issueSession(req, res, { defaultRole: 'viewer', ...identity }) });
+      } catch (e) {
+        return res.status(e?.status || 403).json({ error: String(e?.message || e) });
       }
     }
-    users.authFailed(key);
-    users.authFailed(ipKey, { after: IP_LOCK_AFTER, forgetAfterMs: 15 * 60_000 });
+    signInFailed(req, key);
     return res.status(401).json({ error: 'Wrong username or password.' });
   });
   app.post('/api/auth/logout', (req, res) => {
@@ -661,7 +716,8 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     const id = Number(req.params.id);
     const target = users.getUser(db, id);
     if (!target) return res.status(404).json({ error: 'no such user' });
-    const { role, disabled, password } = req.body || {};
+    const { role, password } = req.body || {};
+    const disabled = req.body?.disabled === undefined ? undefined : !!req.body.disabled;
     // Would this change strip the target's user-management ability?
     const losesManage = disabled === true || (role && !managesUsers(role));
     const managers = activeManagers();
@@ -673,10 +729,13 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
       return res.status(400).json({ error: 'there must always be at least one active admin' });
     }
     try {
-      if (role) users.setRole(db, id, role);
-      if (disabled !== undefined) users.setDisabled(db, id, !!disabled);
-      if (password) users.setPassword(db, id, password);
-      users.clearBasicCache();
+      // All or nothing: a refused password must not leave the new role behind.
+      db.transaction(() => {
+        if (role) users.setRole(db, id, role);
+        if (disabled !== undefined) users.setDisabled(db, id, disabled);
+        if (password) users.setPassword(db, id, password);
+      })();
+      users.clearBasicCache(); providerBasicCache.clear();
       res.json({ user: users.getUser(db, id) });
     } catch (e) { res.status(400).json({ error: String(e?.message || e) }); }
   });
@@ -688,7 +747,11 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     if (target && managesUsers(target.role) && managers.length === 1 && managers[0].id === id) {
       return res.status(400).json({ error: 'there must always be at least one active admin' });
     }
-    users.deleteUser(db, id);
+    // Together, so a deletion that fails leaves the account its lists.
+    db.transaction(() => {
+      if (target) lists.handOverLists(db, id, req.user.id);
+      users.deleteUser(db, id);
+    })();
     users.clearBasicCache();
     res.json({ ok: true });
   });
@@ -787,7 +850,9 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // permission-gated: sharing puts a list in front of the whole install, so
   // it rides lists.share rather than being something any account can do.
   app.post('/api/lists/:id/public', (req, res) => {
-    if (!users.roleGrants(db, req.user.role, 'lists.share', permCatalog)) {
+    // Taking one's own list back is always allowed: it may have come from a
+    // deleted account.
+    if (req.body?.public && !users.roleGrants(db, req.user.role, 'lists.share', permCatalog)) {
       return res.status(403).json({ error: "your role doesn't include the permission: Share reading lists" });
     }
     try { res.json({ public: lists.setListPublic(db, req.user.id, Number(req.params.id), !!(req.body || {}).public) }); }
@@ -917,7 +982,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
   // full reload falls back to the client-side loader.
   // index.html is re-read only when a rebuild changed it (one stat per load).
   let shellFile = null;
-  function shellHtml(req) {
+  async function shellHtml(req) {
     const file = path.join(publicDir, 'index.html');
     let st;
     try { st = fssync.statSync(file); } catch { return null; }
@@ -927,7 +992,7 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
     let html = shellFile.html;
     // Before the first account exists the page is the create-account screen:
     // no plugin assets (they would be refused anyway).
-    const u = anyUsers.get().e ? resolveUser(req) : null;
+    const u = anyUsers.get().e ? await resolveUser(req) : null;
     const authed = !!u || (openApiBeforeSetup && !anyUsers.get().e);
     if (authed) {
       const tags = ['<script>window.BackIssue={_q:[],registerClient(fn){this._q.push(fn)}};window.__BI_PLUGINS_INLINE__=1;</script>'];
@@ -2226,9 +2291,9 @@ export function createApp({ db, openApiBeforeSetup = false, runDownloads, prepar
 
   // Client-side routes (History API): serve the app shell for any non-API,
   // non-file GET so deep links like /volume/482 and /settings work on refresh.
-  app.get(/^(?!\/api\/).*/, (req, res, next) => {
+  app.get(/^(?!\/api\/).*/, async (req, res, next) => {
     if (req.method !== 'GET' || req.path.includes('.')) return next();
-    const html = shellHtml(req);
+    const html = await shellHtml(req);
     if (html == null) {
       return res.status(503).type('text/plain')
         .send('BackIssue UI is not built yet.\n\nRun:  npm run build\n\nthen reload. (The API is up — this only affects the web UI.)');

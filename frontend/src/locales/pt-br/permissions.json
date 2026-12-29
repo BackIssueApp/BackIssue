@@ -38,7 +38,7 @@
   "users": {
     "manage": {
       "label": "Usuários e funções",
-      "description": "Criar e gerir contas, funções e permissões"
+      "description": "Criar e gerir contas, funções e permissões. Quem tem esta permissão também pode se tornar administrador."
     }
   },
   "plugins": {

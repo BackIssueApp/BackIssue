@@ -790,7 +790,7 @@
           {#if missing.length && can('downloads.grab')}
             <button class="listx__dl" onclick={downloadMissing}><Icon name="download" size={15} /> {t('listsPage.downloadMissing', { count: fmt(missing.length) })}</button>
           {/if}
-          {#if det.mine !== false && can('lists.share')}
+          {#if det.mine !== false && (det.public || can('lists.share'))}
             <button class="listx__share" onclick={() => toggleShared(det)}
               title={t(det.public ? 'listsPage.stopSharing' : 'listsPage.letEveryoneSee')}>
               <Icon name="users" size={15} /> {t(det.public ? 'listsPage.shared' : 'listsPage.share')}

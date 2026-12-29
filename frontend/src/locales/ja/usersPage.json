@@ -24,7 +24,7 @@
   "passwordSet": "{username} の新しいパスワードを設定しました。",
   "deleteUser": "{username} を削除",
   "deleteUserTitle": "{username} を削除しますか？",
-  "deleteUserMessage": "アカウントとセッションは完全に削除されます。",
+  "deleteUserMessage": "アカウント、セッション、非公開リストは完全に削除されます。共有リストはあなたに引き継がれます。",
   "roleChanged": "{username} を {role} にしました",
   "accountCreated": "アカウント「{username}」を作成しました（{role}）。",
   "createAccount": "アカウントを作成",

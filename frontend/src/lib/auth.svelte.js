@@ -5,7 +5,7 @@
 // The server resolves the role to a permission list ('*' = everything);
 // components use can()/isTrusted to hide affordances the server
 // would 403 anyway — the middleware is the real enforcement.
-import { apiGet, apiPost, onSessionLost } from './api.js';
+import { apiGet, apiGetOk, apiPost, onSessionLost } from './api.js';
 import { currentLang, setLanguage, matchLanguage } from './i18n.svelte.js';
 
 export const auth = $state({
@@ -65,7 +65,29 @@ export async function logout() {
 // api.js calls this on any 401 — the session expired or was revoked. Before
 // the first account exists every API call is refused (setup pending), which
 // isn't a lost session: stay on the create-account screen.
-export function sessionLost() {
-  if (auth.ready && auth.user) auth.user = null;
+// Otherwise the page is loaded afresh at the sign-in screen: the library, open
+// panels and running polls belong to the account that was signed in, and the
+// next person at this tab may be someone else. A single 401 is confirmed first,
+// so a hiccup can't throw a signed-in user out.
+let checkingSession = false, unanswered = 0;
+export async function sessionLost() {
+  if (!auth.ready || !auth.user || auth.openMode || checkingSession) return;
+  checkingSession = true;
+  const was = auth.user.id;
+  try {
+    // (A 401 here too is a proxy in front that has signed them out.)
+    const r = await apiGetOk('/api/auth/me', { signal: AbortSignal.timeout?.(15_000) }).catch((e) => { if (e?.status === 401) return {}; throw e; });
+    // Signed in as someone else in another tab counts as lost here too.
+    if (r.openMode || r.user?.id === was) { checkingSession = false; unanswered = 0; return; }
+    auth.user = null;
+    location.reload();
+  } catch {
+    // No answer three times over: the 401 stands, nothing private stays on screen.
+    if (++unanswered >= 3) { unanswered = 0; auth.user = null; checkingSession = false; return; }
+    // Ask again, once, however many calls fail meanwhile.
+    setTimeout(() => { checkingSession = false; sessionLost(); }, 5000);
+    return;
+  }
+  checkingSession = false;
 }
 onSessionLost(sessionLost);

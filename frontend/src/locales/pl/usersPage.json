@@ -27,7 +27,7 @@
   "passwordSet": "Ustawiono nowe hasło dla {username}.",
   "deleteUser": "Usuń {username}",
   "deleteUserTitle": "Usunąć {username}?",
-  "deleteUserMessage": "Konto i sesje zostaną trwale usunięte.",
+  "deleteUserMessage": "Konto, sesje i prywatne listy zostaną trwale usunięte. Udostępnione listy przejdą na Ciebie.",
   "roleChanged": "{username} ma teraz rolę: {role}",
   "accountCreated": "Utworzono konto „{username}” ({role}).",
   "createAccount": "Utwórz konto",

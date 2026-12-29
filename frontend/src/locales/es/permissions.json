@@ -18,7 +18,7 @@
     "manage": { "label": "Ajustes e indexadores", "description": "Cambiar los ajustes de la aplicación y los indexadores, y ejecutar pruebas de conexión" }
   },
   "users": {
-    "manage": { "label": "Usuarios y roles", "description": "Crear y gestionar cuentas, roles y permisos" }
+    "manage": { "label": "Usuarios y roles", "description": "Crear y gestionar cuentas, roles y permisos. Quien tenga este permiso también puede hacerse administrador." }
   },
   "plugins": {
     "manage": { "label": "Plugins y reinicio", "description": "Activar/desactivar plugins y reiniciar la aplicación" }

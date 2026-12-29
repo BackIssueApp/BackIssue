@@ -18,7 +18,7 @@
     "manage": { "label": "Einstellungen & Indexer", "description": "App-Einstellungen und Indexer ändern und Verbindungstests ausführen" }
   },
   "users": {
-    "manage": { "label": "Benutzer & Rollen", "description": "Konten, Rollen und Berechtigungen anlegen und verwalten" }
+    "manage": { "label": "Benutzer & Rollen", "description": "Konten, Rollen und Berechtigungen anlegen und verwalten. Wer dies hat, kann sich auch selbst zum Administrator machen." }
   },
   "plugins": {
     "manage": { "label": "Plugins & Neustart", "description": "Plugins aktivieren/deaktivieren und die App neu starten" }

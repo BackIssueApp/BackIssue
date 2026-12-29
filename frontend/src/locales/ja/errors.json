@@ -221,5 +221,6 @@
   "srvPackPartlyImported": "一部がインポートされなかったため、ダウンロードをクライアントに残しました：{detail}",
   "srvPackNoComicsInDownload": "完了したダウンロードにコミックファイルが見つかりませんでした",
   "srvPackRestKept": "一部がインポートされなかったため、ダウンロードを残しました：{detail}",
-  "srvCorruptArchive": "アーカイブが破損しています：{detail}"
+  "srvCorruptArchive": "アーカイブが破損しています：{detail}",
+  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "このメールアドレスは、別の方法でサインインするアカウントですでに使われています。一度その方法でサインインしてから、もう一度お試しください。"
 }

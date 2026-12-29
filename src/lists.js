@@ -159,6 +159,21 @@ export function deleteList(db, userId, id) {
   db.prepare('DELETE FROM reading_lists WHERE id = ?').run(id);
 }
 
+/** A deleted account's lists: the shared ones go to `heirId`, so they stay
+ *  available and someone can edit or withdraw them; the private ones go. */
+export function handOverLists(db, userId, heirId) {
+  db.transaction(() => {
+    if (heirId) db.prepare('UPDATE reading_lists SET user_id = ? WHERE user_id = ? AND public = 1').run(heirId, userId);
+    db.prepare('DELETE FROM reading_list_items WHERE list_id IN (SELECT id FROM reading_lists WHERE user_id = ?)').run(userId);
+    db.prepare('DELETE FROM reading_lists WHERE user_id = ?').run(userId);
+  })();
+}
+
+/** Shared lists left without an owner by an earlier version go to `heirId`. */
+export function adoptOwnerlessLists(db, heirId) {
+  db.prepare('UPDATE reading_lists SET user_id = ? WHERE public = 1 AND user_id != 0 AND user_id NOT IN (SELECT id FROM users)').run(heirId);
+}
+
 /** Append issues (dupes silently skipped, order of the given ids kept). */
 export function addItems(db, userId, id, cvIssueIds) {
   if (!listRow(db, userId, id)) throw new Error('no such list');

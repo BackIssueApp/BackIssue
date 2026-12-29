@@ -65,9 +65,13 @@ export function matchLanguage(tags) {
 
 function lookup(catalog, key) {
   let node = catalog;
-  for (const part of String(key).split('.')) {
+  const parts = String(key).split('.');
+  for (let i = 0; i < parts.length; i++) {
     if (node == null || typeof node !== 'object') return undefined;
-    node = node[part];
+    // A server message is its own key, full stops included.
+    const rest = i && parts.slice(i).join('.');
+    if (rest && typeof node[rest] === 'string') return node[rest];
+    node = node[parts[i]];
   }
   return node;
 }

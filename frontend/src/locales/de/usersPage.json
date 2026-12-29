@@ -22,7 +22,7 @@
   "passwordSet": "Neues Passwort für {username} festgelegt.",
   "deleteUser": "{username} löschen",
   "deleteUserTitle": "{username} löschen?",
-  "deleteUserMessage": "Konto und Sitzungen werden dauerhaft entfernt.",
+  "deleteUserMessage": "Konto, Sitzungen und private Listen werden dauerhaft entfernt. Geteilte Listen gehen auf dich über.",
   "roleChanged": "{username} ist jetzt {role}",
   "accountCreated": "Konto „{username}“ erstellt ({role}).",
   "createAccount": "Konto erstellen",

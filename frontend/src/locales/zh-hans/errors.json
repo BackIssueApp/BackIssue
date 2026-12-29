@@ -221,5 +221,6 @@
   "srvPackPartlyImported": "并非所有文件都已导入，因此下载保留在客户端中：{detail}",
   "srvPackNoComicsInDownload": "已完成的下载中没有找到漫画文件",
   "srvPackRestKept": "并非所有文件都已导入，因此保留了下载：{detail}",
-  "srvCorruptArchive": "压缩包已损坏：{detail}"
+  "srvCorruptArchive": "压缩包已损坏：{detail}",
+  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "此电子邮件地址已属于一个使用其他方式登录的账户。请先用那种方式登录一次，然后重试。"
 }

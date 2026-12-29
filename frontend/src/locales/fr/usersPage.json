@@ -22,7 +22,7 @@
   "passwordSet": "Nouveau mot de passe défini pour {username}.",
   "deleteUser": "Supprimer {username}",
   "deleteUserTitle": "Supprimer {username} ?",
-  "deleteUserMessage": "Son compte et ses sessions sont supprimés définitivement.",
+  "deleteUserMessage": "Son compte, ses sessions et ses listes privées sont supprimés définitivement. Les listes partagées vous reviennent.",
   "roleChanged": "{username} est maintenant {role}",
   "accountCreated": "Compte « {username} » créé ({role}).",
   "createAccount": "Créer un compte",

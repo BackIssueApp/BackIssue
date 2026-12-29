@@ -23,9 +23,9 @@ const config = {
   //   TRUST_PROXY=true     → trust the immediate peer
   //   TRUST_PROXY=10.0.0.0/8 → trust a subnet
   trustProxy: (() => {
-    const v = process.env.TRUST_PROXY;
-    if (v == null || v === '' || v === 'false') return false;
-    if (v === 'true') return true;
+    const v = String(process.env.TRUST_PROXY ?? '').trim();
+    if (!v || /^(false|no|off)$/i.test(v)) return false;
+    if (/^(true|yes|on)$/i.test(v)) return true;
     return /^\d+$/.test(v) ? Number(v) : v;
   })(),
   // Optional HTTP Basic auth for the web UI + API (both must be set to enable).

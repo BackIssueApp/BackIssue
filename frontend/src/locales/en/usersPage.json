@@ -22,7 +22,7 @@
   "passwordSet": "New password set for {username}.",
   "deleteUser": "Delete {username}",
   "deleteUserTitle": "Delete {username}?",
-  "deleteUserMessage": "Their account and sessions are removed permanently.",
+  "deleteUserMessage": "Their account, sessions and private lists are removed permanently. Lists they shared become yours.",
   "roleChanged": "{username} is now {role}",
   "accountCreated": "Account \"{username}\" created ({role}).",
   "createAccount": "Create an account",

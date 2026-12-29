@@ -18,7 +18,7 @@
     "manage": { "label": "Settings & indexers", "description": "Change app settings, indexers, and run connection tests" }
   },
   "users": {
-    "manage": { "label": "Users & roles", "description": "Create and manage accounts, roles, and permissions" }
+    "manage": { "label": "Users & roles", "description": "Create and manage accounts, roles, and permissions. Whoever has this can also make themselves an administrator." }
   },
   "plugins": {
     "manage": { "label": "Plugins & restart", "description": "Enable/disable plugins and restart the app" }

@@ -18,7 +18,7 @@
     "manage": { "label": "Impostazioni e indexer", "description": "Modificare le impostazioni dell'app e gli indexer, eseguire i test di connessione" }
   },
   "users": {
-    "manage": { "label": "Utenti e ruoli", "description": "Creare e gestire account, ruoli e permessi" }
+    "manage": { "label": "Utenti e ruoli", "description": "Creare e gestire account, ruoli e permessi. Chi ha questo permesso può anche rendersi amministratore." }
   },
   "plugins": {
     "manage": { "label": "Plugin e riavvio", "description": "Attivare/disattivare i plugin e riavviare l'app" }

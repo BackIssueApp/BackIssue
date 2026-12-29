@@ -221,5 +221,6 @@
   "srvPackPartlyImported": "niet alles is geïmporteerd, dus de download is in de client gelaten: {detail}",
   "srvPackNoComicsInDownload": "geen stripbestanden gevonden in de voltooide download",
   "srvPackRestKept": "niet alles is geïmporteerd, dus de download is bewaard: {detail}",
-  "srvCorruptArchive": "beschadigd archief: {detail}"
+  "srvCorruptArchive": "beschadigd archief: {detail}",
+  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Dit e-mailadres hoort al bij een account dat op een andere manier inlogt. Log één keer op die manier in en probeer het opnieuw."
 }

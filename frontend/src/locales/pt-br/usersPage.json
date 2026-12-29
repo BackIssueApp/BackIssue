@@ -25,7 +25,7 @@
   "passwordSet": "Nova senha definida para {username}.",
   "deleteUser": "Excluir {username}",
   "deleteUserTitle": "Excluir {username}?",
-  "deleteUserMessage": "A conta e as sessões são removidas definitivamente.",
+  "deleteUserMessage": "A conta, as sessões e as listas privadas são removidas definitivamente. As listas compartilhadas passam a ser suas.",
   "roleChanged": "{username} é agora {role}",
   "accountCreated": "Conta \"{username}\" criada ({role}).",
   "createAccount": "Criar uma conta",

@@ -24,7 +24,7 @@
   "passwordSet": "已为 {username} 设置新密码。",
   "deleteUser": "删除 {username}",
   "deleteUserTitle": "删除 {username}？",
-  "deleteUserMessage": "该账户及其会话将被永久删除。",
+  "deleteUserMessage": "该账户及其会话和私人列表将被永久删除。其共享的列表将归你所有。",
   "roleChanged": "{username} 现在是{role}",
   "accountCreated": "已创建账户“{username}”（{role}）。",
   "createAccount": "创建账户",

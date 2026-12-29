@@ -22,7 +22,7 @@
   "passwordSet": "Nieuw wachtwoord ingesteld voor {username}.",
   "deleteUser": "{username} verwijderen",
   "deleteUserTitle": "{username} verwijderen?",
-  "deleteUserMessage": "Het account en de sessies worden definitief verwijderd.",
+  "deleteUserMessage": "Het account, de sessies en de privélijsten worden definitief verwijderd. Gedeelde lijsten worden van jou.",
   "roleChanged": "{username} is nu {role}",
   "accountCreated": "Account \"{username}\" aangemaakt ({role}).",
   "createAccount": "Account aanmaken",

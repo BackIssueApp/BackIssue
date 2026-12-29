@@ -38,7 +38,7 @@
   "users": {
     "manage": {
       "label": "Użytkownicy i role",
-      "description": "Tworzenie kont, ról i uprawnień oraz zarządzanie nimi"
+      "description": "Tworzenie kont, ról i uprawnień oraz zarządzanie nimi. Osoba z tym uprawnieniem może też uczynić siebie administratorem."
     }
   },
   "plugins": {

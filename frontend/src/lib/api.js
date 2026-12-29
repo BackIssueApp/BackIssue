@@ -57,8 +57,8 @@ export class ApiError extends Error {
 
 /** GET that throws (ApiError, or the network error) instead of resolving a
  *  failure, for loaders that must keep their last good state. */
-export async function apiGetOk(path) {
-  const r = await apiGet(path);
+export async function apiGetOk(path, opts) {
+  const r = await apiGet(path, opts);
   if (isFailure(r)) throw new ApiError(r.error, typeof r[FAILED] === 'number' ? r[FAILED] : 0);
   return r;
 }
@@ -70,8 +70,8 @@ export function errorText(e) {
   return t('common.notReachable');
 }
 
-export async function apiGet(path) {
-  return handle(await fetch(path));
+export async function apiGet(path, opts) {
+  return handle(await fetch(path, opts));
 }
 
 export async function apiPost(path, body) {

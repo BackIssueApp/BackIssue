@@ -31,7 +31,7 @@ export const CORE_PERMISSIONS = [
   { key: 'library.restricted', label: 'View mature content', description: 'See and read series flagged as mature/restricted (hidden from roles without this)', tier: 'trusted', category: 'Library' },
   { key: 'lists.share', label: 'Share reading lists', description: 'Publish your reading lists and story arcs so every user can see them', tier: 'trusted', category: 'Library' },
   { key: 'settings.manage', label: 'Settings & indexers', description: 'Change app settings, indexers, and run connection tests', tier: 'admin', category: 'System' },
-  { key: 'users.manage', label: 'Users & roles', description: 'Create and manage accounts, roles, and permissions', tier: 'admin', category: 'System' },
+  { key: 'users.manage', label: 'Users & roles', description: 'Create and manage accounts, roles, and permissions. Whoever has this can also make themselves an administrator.', tier: 'admin', category: 'System' },
   { key: 'plugins.manage', label: 'Plugins & restart', description: 'Enable/disable plugins and restart the app', tier: 'admin', category: 'System' },
   { key: 'system.jobs', label: 'Jobs & tools', description: 'Run jobs, schedules, and library maintenance tools', tier: 'admin', category: 'System' },
   { key: 'system.logs', label: 'Logs', description: 'View and clear application logs', tier: 'admin', category: 'System' },
@@ -124,6 +124,10 @@ export function initUserTables(db) {
   // CREATE TABLE IF NOT EXISTS can't add a column to an existing table.
   const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
   if (!userCols.includes('email')) db.exec('ALTER TABLE users ADD COLUMN email TEXT');
+  // 1 when a sign-in provider vouched for the address, 0 when the account typed
+  // it in, NULL when that is not known (an address from before this column).
+  // The column is added at the end, together with what goes with it.
+  const firstVerified = !userCols.includes('email_verified');
   // Per-user "hide mature content": when set, restricted/mature series are hidden
   // for this user EVEN IF their role could see them (library.restricted). A
   // personal preference on top of the role gate — see canRestricted in server.js.
@@ -151,6 +155,34 @@ export function initUserTables(db) {
       last_used TEXT
     );
   `);
+  // Links left by accounts that were deleted: each sign-in through one made
+  // another new account.
+  db.exec('DELETE FROM external_identities WHERE user_id NOT IN (SELECT id FROM users)');
+  // Accounts linked to a provider before linking ended the old ways in: they
+  // end now, with whatever was opened through them since (which can't be told
+  // apart), so these accounts sign in once more. Administrators keep theirs. One
+  // transaction with the new column: cut short, it all runs at the next start.
+  if (firstVerified) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER DEFAULT 0');
+      db.exec('UPDATE users SET email_verified=NULL WHERE email IS NOT NULL');
+      const linked = db.prepare("SELECT id FROM users WHERE role != 'admin' AND id IN (SELECT user_id FROM external_identities)").all();
+      const none = linked.length ? unusablePassword() : null;
+      for (const { id } of linked) {
+        db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(none, id);
+        db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM api_keys WHERE user_id=?').run(id);
+      }
+      // Several linked providers may be several people: one was linked by an
+      // address nobody had checked. The next sign-in settles whose account it is
+      // (see settleLinks). Administrators' too, but their password stays.
+      for (const { user_id: id } of db.prepare('SELECT user_id FROM external_identities GROUP BY user_id HAVING COUNT(*) > 1').all()) {
+        db.prepare('UPDATE users SET email_verified=NULL WHERE id=?').run(id);
+        db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
+        db.prepare('DELETE FROM api_keys WHERE user_id=?').run(id);
+      }
+    })();
+  }
   clearRoleCache();
 }
 
@@ -173,8 +205,25 @@ export function findUserByExternalIdentity(db, provider, subject) {
   return row ? getUser(db, row.user_id) : null;
 }
 
+// Of the links from before addresses were checked, the newest is good: it vouched
+// for the account's address when it was linked. Another one has to do so now.
+// Once one has, the rest go, and are linked again when they do too.
+function settleLinks(db, user, { provider, subject, email }) {
+  const links = db.prepare('SELECT provider, subject FROM external_identities WHERE user_id=? ORDER BY created_at DESC, rowid DESC').all(user.id);
+  if (links.length < 2) return;
+  const own = db.prepare('SELECT email FROM users WHERE id=?').get(user.id).email;
+  const newest = links[0].provider === String(provider) && links[0].subject === String(subject);
+  const vouches = email && own && String(email).toLowerCase() === own.toLowerCase();
+  if (!vouches && !newest) throw signInOtherWay();
+  if (!vouches) return; // nothing settled: the others may still show they belong here
+  const drop = db.prepare('DELETE FROM external_identities WHERE provider=? AND subject=?');
+  for (const l of links.slice(1)) if (l.provider !== String(provider) || l.subject !== String(subject)) drop.run(l.provider, l.subject);
+}
+const signInOtherWay = () => new Error('This email address already belongs to an account that signs in another way. Sign in that way once, then try again.');
+
 export function linkExternalIdentity(db, provider, subject, userId) {
-  db.prepare('INSERT OR IGNORE INTO external_identities (provider, subject, user_id) VALUES (?, ?, ?)')
+  db.prepare(`INSERT INTO external_identities (provider, subject, user_id) VALUES (?, ?, ?)
+              ON CONFLICT(provider, subject) DO UPDATE SET user_id = excluded.user_id`)
     .run(String(provider), String(subject), userId);
 }
 
@@ -186,31 +235,68 @@ export function hasExternalIdentity(db, id) {
   return !!db.prepare('SELECT 1 FROM external_identities WHERE user_id = ?').get(id);
 }
 
+// Random, so nobody can sign in with it.
+const unusablePassword = () => hashPassword(crypto.randomBytes(24).toString('hex'));
+
 // Create a user with no usable password — they authenticate via their external
 // provider. A unique username is derived from the requested one.
 export function createExternalUser(db, { username, email, role = 'viewer' }) {
   if (!roleExists(db, role)) role = 'viewer';
-  const pw = hashPassword(crypto.randomBytes(24).toString('hex')); // random → unusable for password login
+  const pw = unusablePassword();
   const base = sanitizeUsername(username) || 'user';
   let final = base;
   for (let n = 1; db.prepare('SELECT 1 FROM users WHERE username = ? COLLATE NOCASE').get(final); n += 1) {
-    final = `${base}${n}`.slice(0, 32);
+    final = base.slice(0, 32 - String(n).length) + n; // the number must survive the length limit
   }
-  const r = db.prepare('INSERT INTO users (username, password_hash, role, email) VALUES (?, ?, ?, ?)')
-    .run(final, pw, role, email ? String(email) : null);
+  const r = db.prepare('INSERT INTO users (username, password_hash, role, email, email_verified) VALUES (?, ?, ?, ?, ?)')
+    .run(final, pw, role, email ? String(email) : null, email ? 1 : 0);
   return getUser(db, r.lastInsertRowid);
 }
 
 // Resolve an ALREADY-VERIFIED external identity to a local user: by prior link,
 // else by matching email, else auto-provision. Links the identity for next
 // time. Callers MUST have verified the identity (e.g. a valid OIDC id_token).
-export function resolveExternalUser(db, { provider, subject, email, name, defaultRole = 'viewer' }) {
-  if (!provider || !subject) throw new Error('external identity requires provider and subject');
+export function resolveExternalUser(db, identity) {
+  if (!identity.provider || !identity.subject) throw new Error('external identity requires provider and subject');
+  // One transaction: a link must never be saved without what comes with it.
+  return db.transaction(() => resolveIdentity(db, identity))();
+}
+function resolveIdentity(db, { provider, subject, email, name, defaultRole = 'viewer' }) {
   let user = findUserByExternalIdentity(db, provider, subject);
-  if (user) return user;
+  if (user) {
+    if (user.disabled) return user; // settles nothing while it is switched off
+    if (db.prepare('SELECT 1 FROM users WHERE id=? AND email_verified IS NULL').get(user.id)) settleLinks(db, user, { provider, subject, email });
+    // The provider vouches for this address again: remember that it did.
+    if (email) db.prepare('UPDATE users SET email_verified=1 WHERE id=? AND email=? COLLATE NOCASE AND email_verified IS NOT 1').run(user.id, String(email));
+    // It names another one, or none: then the account's was typed in.
+    db.prepare('UPDATE users SET email_verified=0 WHERE id=? AND email_verified IS NULL AND (SELECT COUNT(*) FROM external_identities WHERE user_id = users.id) < 2').run(user.id);
+    return user;
+  }
   if (email) {
-    user = findUserByEmail(db, email);
-    if (user) { linkExternalIdentity(db, provider, subject, user.id); return user; }
+    const row = findUserByEmail(db, email);
+    if (row) {
+      if (row.disabled) return getUser(db, row.id); // switched off: no way around it by another provider
+      const external = hasExternalIdentity(db, row.id);
+      // Not known who entered the address. Signing in the usual way once settles it.
+      if (row.email_verified == null && external) throw signInOtherWay();
+      // An address the account typed in itself may belong to someone else.
+      if (!row.email_verified && external) {
+        // Its owner already signs in another way, so this is a different person.
+        email = null;
+      } else {
+        linkExternalIdentity(db, provider, subject, row.id);
+        db.prepare('UPDATE users SET email_verified=1 WHERE id=?').run(row.id);
+        // From here on the provider decides who gets in, so whoever set the
+        // account up can't keep using its old password, sessions or key.
+        // Administrators keep theirs, for when the provider is down.
+        if (!row.email_verified && row.role !== 'admin') {
+          db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(unusablePassword(), row.id);
+          db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id);
+          db.prepare('DELETE FROM api_keys WHERE user_id=?').run(row.id);
+        }
+        return getUser(db, row.id);
+      }
+    }
   }
   const uname = name || (email ? String(email).split('@')[0] : '') || `${provider}-user`;
   user = createExternalUser(db, { username: uname, email, role: defaultRole });
@@ -375,10 +461,11 @@ export function updateEmail(db, id, email) {
   const e = String(email || '').trim() || null;
   if (e && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw new Error('that doesn’t look like an email address');
   if (e) {
-    const other = db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(e, id);
+    const other = db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id != ?').get(e, id);
     if (other) throw new Error('that email is already linked to another account');
   }
-  db.prepare('UPDATE users SET email = ? WHERE id = ?').run(e, id);
+  db.prepare(`UPDATE users SET email_verified = CASE WHEN email = ? COLLATE NOCASE THEN email_verified
+    WHEN email_verified IS NULL AND (SELECT COUNT(*) FROM external_identities WHERE user_id = users.id) > 1 THEN NULL ELSE 0 END, email = ? WHERE id = ?`).run(e, e, id);
   return e;
 }
 
@@ -398,7 +485,9 @@ export function verifyCredentials(db, username, password) {
 export async function verifyCredentialsAsync(db, username, password) {
   const row = db.prepare('SELECT * FROM users WHERE username=?').get(String(username || ''));
   const ok = await verifyPasswordAsync(password, row?.password_hash || timingPad());
-  return credentialUser(row, ok);
+  // The account can have changed while the check ran.
+  const now = ok && row ? db.prepare('SELECT * FROM users WHERE id=?').get(row.id) : null;
+  return credentialUser(now, now?.password_hash === row?.password_hash);
 }
 function credentialUser(row, ok) {
   if (!ok || !row || row.disabled) return null;
@@ -433,9 +522,13 @@ export function setDisabled(db, id, disabled) {
 }
 
 export function deleteUser(db, id) {
-  db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-  db.prepare('DELETE FROM api_keys WHERE user_id=?').run(id);
-  db.prepare('DELETE FROM users WHERE id=?').run(id);
+  db.transaction(() => {
+    for (const t of ['sessions', 'api_keys', 'external_identities', 'user_follows']) {
+      try { db.prepare(`DELETE FROM ${t} WHERE user_id=?`).run(id); }
+      catch (e) { if (!/no such table/.test(String(e?.message))) throw e; }
+    }
+    db.prepare('DELETE FROM users WHERE id=?').run(id);
+  })();
 }
 
 // ---- API keys ---------------------------------------------------------------
@@ -557,24 +650,72 @@ export function authFailed(key, { after = LOCK_AFTER, forgetAfterMs = null } = {
   if (e.n >= after) {
     e.until = Date.now() + Math.min(LOCK_MAX_MS, LOCK_BASE_MS * 2 ** (e.n - after));
   }
-  AUTH_FAILS.set(key, e);
-  if (AUTH_FAILS.size > 10_000) AUTH_FAILS.clear(); // memory backstop under a spray
+  AUTH_FAILS.delete(key); AUTH_FAILS.set(key, e); // most recent failure last
+  if (AUTH_FAILS.size > MAX_FAIL_KEYS) forgetOldFailures();
+}
+// Memory backstop under a spray of made-up names. Keys that are not locked go
+// first, oldest first; a lock that is still running is only dropped when
+// nothing else is left. Emptying the whole table freed every locked name.
+const MAX_FAIL_KEYS = 10_000;
+function forgetOldFailures() {
+  const now = Date.now(), goal = MAX_FAIL_KEYS * 0.9;
+  for (const locked of [false, true]) {
+    for (const [k, e] of AUTH_FAILS) {
+      if (AUTH_FAILS.size <= goal) return;
+      if ((e.until > now) === locked) AUTH_FAILS.delete(k);
+    }
+  }
 }
 export function authSucceeded(key) { AUTH_FAILS.delete(key); }
 export function clearAuthThrottle() { AUTH_FAILS.clear(); } // tests
 
-// Basic-auth verification is scrypt (~50–100ms) — far too slow per request.
-// Successful verifications are cached by (username, sha256(password)) for a
-// few minutes; disabled/deleted users drop out on the next cache miss.
-const basicCache = new Map(); // key → { user, until }
-export function verifyBasicCached(db, username, password) {
-  const key = `${String(username).toLowerCase()}:${crypto.createHash('sha256').update(String(password)).digest('hex')}`;
+// One password check costs about 80 ms of CPU and 32 MB. Two at a time leaves
+// room for everything else; the rest wait their turn, and past a point are
+// turned away (`busy`).
+const MAX_WAITING = 200;
+function slots(max) {
+  let busyNow = 0;
+  const waiting = [];
+  return async (fn, busy = null) => {
+    if (busyNow >= max) {
+      if (waiting.length >= MAX_WAITING) return busy;
+      await new Promise((resolve) => waiting.push(resolve)); // takes over the slot of whoever finishes
+    } else busyNow++;
+    try { return await fn(); }
+    finally { const next = waiting.shift(); if (next) next(); else busyNow--; }
+  };
+}
+export const withPasswordSlot = slots(2);
+// Checks by a sign-in backend (WHMCS, LDAP): these mostly wait for a reply.
+export const withProviderSlot = slots(6);
+
+// HTTP Basic sends the password with every request, so a verified pair is
+// remembered for a few minutes. Only the account's id and password hash are
+// kept: its role, state and preferences are read again on every use, and a
+// changed password ends it.
+const BASIC_TTL_MS = 5 * 60_000;
+const basicCache = new Map(); // key → { id, hash, until }
+const basicKey = (username, password) =>
+  `${String(username).toLowerCase()}:${crypto.createHash('sha256').update(String(password)).digest('hex')}`;
+
+/** The user a recently verified pair belongs to, without a password check. */
+export function basicCached(db, username, password) {
+  const key = basicKey(username, password);
   const hit = basicCache.get(key);
-  if (hit && hit.until > Date.now()) return hit.user;
-  const user = verifyCredentials(db, username, password);
-  if (user) basicCache.set(key, { user, until: Date.now() + 5 * 60_000 });
-  else basicCache.delete(key);
-  if (basicCache.size > 500) basicCache.clear(); // crude cap
+  if (!hit) return null;
+  const row = hit.until > Date.now() ? db.prepare('SELECT * FROM users WHERE id=?').get(hit.id) : null;
+  if (!row || row.disabled || row.password_hash !== hit.hash) { basicCache.delete(key); return null; }
+  return credentialUser(row, true);
+}
+export async function verifyBasic(db, username, password) {
+  const hit = basicCached(db, username, password);
+  if (hit) return hit;
+  const user = await verifyCredentialsAsync(db, username, password);
+  if (!user) return null;
+  if (basicCache.size >= 500) basicCache.delete(basicCache.keys().next().value);
+  // Read in the same turn as the check above, so it is the hash that matched.
+  const { password_hash: hash } = db.prepare('SELECT password_hash FROM users WHERE id=?').get(user.id) || {};
+  basicCache.set(basicKey(username, password), { id: user.id, hash, until: Date.now() + BASIC_TTL_MS });
   return user;
 }
 export function clearBasicCache() { basicCache.clear(); }

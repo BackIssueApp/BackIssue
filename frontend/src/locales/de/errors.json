@@ -221,5 +221,6 @@
   "srvPackPartlyImported": "nicht alles wurde importiert, daher wurde der Download im Client belassen: {detail}",
   "srvPackNoComicsInDownload": "im fertigen Download wurden keine Comicdateien gefunden",
   "srvPackRestKept": "nicht alles wurde importiert, daher wurde der Download behalten: {detail}",
-  "srvCorruptArchive": "beschädigtes Archiv: {detail}"
+  "srvCorruptArchive": "beschädigtes Archiv: {detail}",
+  "This email address already belongs to an account that signs in another way. Sign in that way once, then try again.": "Diese E-Mail-Adresse gehört bereits zu einem Konto, das sich auf andere Weise anmeldet. Melde dich einmal auf diesem Weg an und versuche es dann erneut."
 }
