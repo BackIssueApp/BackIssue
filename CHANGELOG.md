@@ -8,6 +8,43 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 
 ## [Unreleased]
 
+## [0.9.5] — 2026-12-28
+
+### Added
+
+- **A better Library search.** Words match in any order ("Guin Ursula"), accents and punctuation
+  no longer matter ("bronte" finds Brontë, "spiderman" finds Spider-Man, "batman and robin" finds
+  Batman & Robin), and a book is found by its own title when it sits inside a series. Results open
+  on the best match; the sort menu still offers the others, and your saved sort comes back when you
+  clear the search. One or two letters now match the start of a word only. Existing libraries are
+  indexed in the background after the update, and search works meanwhile.
+- **The Library search finds books by author.** Typing an author's name now brings up their ebooks
+  and audiobooks, not only titles that contain it. With the Ebooks plugin, an ISBN finds its book too.
+- **Convert PDF and EPUB downloads to CBZ.** A new option under Settings → Library → File
+  organization (off by default). A PDF or fixed-layout EPUB that holds one image per page, which
+  is how official digital volumes are usually published, has its pages copied out as they are
+  into a CBZ: a JPEG keeps its exact bytes, a raw image becomes a PNG, and the result is tagged
+  and named like any other download. Nothing is rendered; a file that is not built that way
+  (text over the pages, several images on a page, JPEG 2000) is kept as downloaded, and the log
+  names the page and the reason. (#22)
+- **The paged library list can be limited to comics.** `GET /api/collection` with `limit`/`offset`
+  accepts `native=1` to leave out books and audiobooks, and says so in its reply (`native: true`).
+  The mobile apps use it to page through large comic libraries instead of loading every series
+  at once.
+
+### Changed
+
+- **Rename files moves a series into its library's folder.** A series moved to another library
+  kept its files under the root they were in, laid out by the new library's folder pattern, so
+  the files never reached the new library's folder. Rename files and Reorganize library now file
+  a series under its own library's folder; a series whose library has no folder of its own stays
+  under the root it is in, as before. The preview and the confirm say so. (#19)
+- **Manga libraries name and tag files as volumes.** A manga series' default file pattern is now
+  `{series} Vol. {issue:2}` (`[Oshi No Ko] Vol. 01.cbz`) instead of the comic form, and its
+  ComicInfo carries the volume number in `Volume`, no `Number`, and `Manga` set to
+  `YesAndRightToLeft`, which is what Kavita and Komga expect. A file pattern you typed still
+  applies to every library; comics are unchanged. (#16)
+
 ### Fixed
 
 - **Automatic search took the right number from the wrong volume.** Searching Wolverine (2003) could
@@ -58,41 +95,6 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
   1,500 unsynced page turns on one book sent an upload larger than the server would accept, and
   the same upload was rejected on every sync after that. The server now accepts JSON bodies up
   to 1 MB (it was 100 KB).
-
-### Changed
-
-- **Rename files moves a series into its library's folder.** A series moved to another library
-  kept its files under the root they were in, laid out by the new library's folder pattern, so
-  the files never reached the new library's folder. Rename files and Reorganize library now file
-  a series under its own library's folder; a series whose library has no folder of its own stays
-  under the root it is in, as before. The preview and the confirm say so. (#19)
-- **Manga libraries name and tag files as volumes.** A manga series' default file pattern is now
-  `{series} Vol. {issue:2}` (`[Oshi No Ko] Vol. 01.cbz`) instead of the comic form, and its
-  ComicInfo carries the volume number in `Volume`, no `Number`, and `Manga` set to
-  `YesAndRightToLeft`, which is what Kavita and Komga expect. A file pattern you typed still
-  applies to every library; comics are unchanged. (#16)
-
-### Added
-
-- **A better Library search.** Words match in any order ("Guin Ursula"), accents and punctuation
-  no longer matter ("bronte" finds Brontë, "spiderman" finds Spider-Man, "batman and robin" finds
-  Batman & Robin), and a book is found by its own title when it sits inside a series. Results open
-  on the best match; the sort menu still offers the others, and your saved sort comes back when you
-  clear the search. One or two letters now match the start of a word only. Existing libraries are
-  indexed in the background after the update, and search works meanwhile.
-- **The Library search finds books by author.** Typing an author's name now brings up their ebooks
-  and audiobooks, not only titles that contain it. With the Ebooks plugin, an ISBN finds its book too.
-- **Convert PDF and EPUB downloads to CBZ.** A new option under Settings → Library → File
-  organization (off by default). A PDF or fixed-layout EPUB that holds one image per page, which
-  is how official digital volumes are usually published, has its pages copied out as they are
-  into a CBZ: a JPEG keeps its exact bytes, a raw image becomes a PNG, and the result is tagged
-  and named like any other download. Nothing is rendered; a file that is not built that way
-  (text over the pages, several images on a page, JPEG 2000) is kept as downloaded, and the log
-  names the page and the reason. (#22)
-- **The paged library list can be limited to comics.** `GET /api/collection` with `limit`/`offset`
-  accepts `native=1` to leave out books and audiobooks, and says so in its reply (`native: true`).
-  The mobile apps use it to page through large comic libraries instead of loading every series
-  at once.
 
 ## [0.9.4] — 2026-10-21
 
