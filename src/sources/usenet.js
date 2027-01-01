@@ -5,8 +5,8 @@ import JSZip from 'jszip';
 import { parseIndexers, searchNewznab } from '../newznab.js';
 import { resolveIndexers, indexersManaged } from '../indexerproviders.js';
 import { makeNzbClient } from '../nzbclients.js';
-import { loadReleaseBlacklist, normReleaseTitle } from '../db.js';
-import { normalizeNumber } from '../matcher.js';
+import { loadReleaseBlacklist, normReleaseTitle, letteredNumbers } from '../db.js';
+import { normalizeNumber, letteredCandidates } from '../matcher.js';
 import { cbrBufferToCbz, sniffFormat, verifyArchive, readArchiveInfo } from '../archive.js';
 import { findReportedPath } from '../paths.js';
 import { isBookContext, findBookRelease } from './books.js';
@@ -35,8 +35,15 @@ export function normalizeSeries(s) {
 // year right after the number ("Batman.021.2025.digital"); the issue
 // number is the last bare number in the text before the year (tags and "(of N)"
 // part-counts stripped first); the series is everything before that number.
-export function parseReleaseName(title) {
+// `lettered`: the lettered numbers the series has ("65.deaths"), read whole when
+// the release names one; without them "065.DEATHS" is 65.
+const MARKER = '9876';
+export function parseReleaseName(title, lettered = null) {
   const t = String(title || '').trim();
+  for (const c of letteredCandidates(t, lettered, MARKER)) {
+    const p = parseReleaseName(c.text);
+    if (p.number === MARKER) return { ...p, number: c.number };
+  }
   const yearMatch = t.match(/\((\d{4})\)/);
   let year = yearMatch ? yearMatch[1] : null;
   const head = yearMatch ? t.slice(0, yearMatch.index) : t;
@@ -124,7 +131,9 @@ export function yearScore(releaseYear, target) {
 }
 
 export function scoreRelease(title, target) {
-  const p = parseReleaseName(title);
+  const wantNum = normalizeNumber(target.number);
+  // "Foo 065.DEATHS" is not issue 65 when the series has both.
+  const p = parseReleaseName(title, new Set([...(target.lettered || []), ...(/^\d.*[a-z]$/.test(wantNum) ? [wantNum] : [])]));
   // The release's series must exactly match the wanted series OR any of its
   // aliases (indexers name a volume differently — "2000 AD" vs "2000AD"). Exact
   // match on the normalized name is what stops "Spider-Man" grabbing "Amazing
@@ -141,8 +150,7 @@ export function scoreRelease(title, target) {
   // issue and, once grabbed, file a whole trade under it. Manual search still
   // lists these: a null score orders them last rather than hiding them.
   if (!target.collected && collectedRelease(title, target.names?.length ? target.names : [target.series])) return null;
-  // Normalize both sides so ½ / 1/2 / 0.5 / 000.5 all compare equal.
-  const wantNum = normalizeNumber(target.number);
+  // Both sides are normalized, so ½ / 1/2 / 0.5 / 000.5 all compare equal.
   if (wantNum !== '') {
     if (p.number == null) {
       // A collection posted without a number is its first (or only) volume.
@@ -200,6 +208,9 @@ function queriesForName(name, ctx) {
   }
   const token = issueToken(ctx.issue);
   const out = [[name, token].filter(Boolean).join(' ').trim()];
+  // "065 DEATHS" first, then the bare name as for any other special number.
+  const special = normalizeNumber(ctx.issue?.issue_number).match(/^(\d+)(\.?)([a-z]+)$/);
+  if (special) out.unshift(`${name} ${special[1].padStart(3, '0')}${special[2] ? ' ' : ''}${special[3].toUpperCase()}`);
   if (ctx.series?.type === 'manga' && token) out.push(`${name} c${token}`);
   return out.filter(Boolean);
 }
@@ -215,6 +226,7 @@ export function autoTarget(ctx, names) {
     series: ctx.seriesTitle, names, number: ctx.issue?.issue_number, year: ctx.seriesYear,
     issueYear: dated ? (ctx.issue?.cover_date || ctx.issue?.store_date || null) : null,
     collected,
+    lettered: ctx.lettered ?? (ctx.db && ctx.series?.cv_id ? letteredNumbers(ctx.db, ctx.series.cv_id) : null),
   };
 }
 

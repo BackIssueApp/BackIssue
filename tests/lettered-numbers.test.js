@@ -37,6 +37,8 @@ for (const [name, tag, want] of [
   // Letters elsewhere in the name, though the series has those issues too.
   ['The Amazing Spider-Man #005 - Part 1A.cbz', null, '5'],
   ['The Amazing Spider-Man #005 - Apartment No. 1A.cbz', null, '5'],
+  ['The Amazing Spider-Man #005 - Apartment No. 5A.cbz', null, '5'],
+  ['001 - The Amazing Spider-Man #1A.cbz', null, '1A'], // a reading order in front
   ['The Amazing Spider-Man #005 - Part 5A.cbz', null, '5'],
   ['The Amazing Spider-Man (2016) 44p c2c 012 (Digital).cbz', null, '12'],
   ['The Amazing Spider-Man (2016) 44p c2c 044.cbz', null, '44'],

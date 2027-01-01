@@ -19,6 +19,8 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
   "#65.DEATHS", "#16.HU" or "#27AU". The letters were dropped from the filename, so the issue stayed
   missing or the file landed on the plain number. Files you already have are linked again when the
   app starts.
+- **Searches, feeds and packs read those numbers too.** A release of "#65.DEATHS" is now found for that
+  issue, and is no longer taken for #65.
 
 ## [0.9.52] — 2026-12-29
 

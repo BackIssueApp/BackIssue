@@ -1,6 +1,6 @@
-import { normalizeTitle, extractYear, normalizeNumber } from './matcher.js';
+import { normalizeTitle, extractYear, normalizeNumber, letteredCandidates } from './matcher.js';
 import config from './config.js';
-import { upsertCvSeries, upsertCvIssue, setSeriesCv, seriesNeedingCvMatch, listCvIssues, linkFileCvIssue, getSeriesByCvId, createCvSeries, setFollowed, setMonitor, MONITOR_STATES, defaultLibrary, assignSeriesLibrary, getSeriesById, getCvSeries, setSeriesPath, mergeSeriesRows, fileIssueOverridesForSeries, seriesSearchNames } from './db.js';
+import { upsertCvSeries, upsertCvIssue, setSeriesCv, seriesNeedingCvMatch, listCvIssues, letteredNumbers, linkFileCvIssue, getSeriesByCvId, createCvSeries, setFollowed, setMonitor, MONITOR_STATES, defaultLibrary, assignSeriesLibrary, getSeriesById, getCvSeries, setSeriesPath, mergeSeriesRows, fileIssueOverridesForSeries, seriesSearchNames } from './db.js';
 import { classifyId } from './metadata.js';
 import { parseIssueFromFilename, withoutSeriesTitle, fold, withoutChapterRanges } from './scanner.js';
 import { normVolume } from './cv.js';
@@ -39,25 +39,17 @@ export function fileIssueKeys(f, naming = {}) {
   return keys;
 }
 
-// The lettered issue of this series the filename names, if any. Which number in
-// a name is the issue is the parser's call: each candidate is swapped for a
-// marker number, and it counts when the parser picks the marker. `plain` is what
+// The lettered issue of this series the filename names, if any. `plain` is what
 // the parser reads without this: another number there stays the issue.
 const MARKER = '98765';
 function letteredNumber(name, plain, naming) {
   if (!naming.lettered?.size) return null;
   const text = fold(name);
-  if (text.includes(MARKER)) return null;
   const rest = withoutSeriesTitle(text, naming.titles) ?? text; // a number in the title is never the issue
   const title = text.slice(0, text.length - rest.length);
-  for (const m of rest.matchAll(/(?<![\p{L}\p{N}]|\d\.|(?<![\p{L}\p{N}])-)(?<marked>#\s*|iss(?:ue)?\.?\s*#?\s*)?\d+(?:\.\d+)?\.?[A-Za-z]+(?![\p{L}\p{N}])/giu)) {
-    const token = m[0].slice(m.groups.marked?.length ?? 0);
-    if (!naming.lettered.has(normalizeNumber(token))) continue;
-    if (plain != null && normalizeNumber(plain) !== String(parseFloat(token))) continue;
-    if (!m.groups.marked && /^[1-9]\d*(?:pp?|pgs?|pages|c)$/i.test(token)) continue; // "44p", "2c": pages, covers
-    const end = m.index + m[0].length;
-    const marked = `${title}${rest.slice(0, end - token.length)}${MARKER} ${rest.slice(end)}`;
-    if (parseIssueFromFilename(marked, naming) === MARKER) return normalizeNumber(token);
+  for (const c of letteredCandidates(rest, naming.lettered, MARKER)) {
+    if (plain != null && normalizeNumber(plain) !== c.plain) continue;
+    if (parseIssueFromFilename(title + c.text, naming) === MARKER) return c.number;
   }
   return null;
 }
@@ -76,7 +68,7 @@ export function seriesNaming(db, seriesId, cvSeriesId = null) {
   const s = getSeriesById(db, seriesId);
   const cv = cvSeriesId ?? s?.cv_id;
   const names = [s?.title, cv ? getCvSeries(db, cv)?.name : null].filter(Boolean);
-  const lettered = new Set(cv ? db.prepare("SELECT issue_number FROM cv_issues WHERE cv_series_id=? AND issue_number GLOB '*[0-9]*[A-Za-z]*'").pluck().all(cv).map(normalizeNumber) : []);
+  const lettered = letteredNumbers(db, cv);
   return { names, titles: [...names, ...seriesSearchNames(db, seriesId)], manga: s?.type === 'manga', lettered };
 }
 

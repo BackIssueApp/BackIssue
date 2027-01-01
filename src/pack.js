@@ -18,7 +18,7 @@ import { readArchiveInfo } from './archive.js';
 import { buildIssueContext, finishImport } from './downloader.js';
 import { rankCandidates, addSeriesFromCv } from './cvmatch.js';
 import {
-  getSeriesById, getCvSeries, listCvIssues, ensureCvIssueRow, getIssueById, seriesSearchNames, policyWants
+  getSeriesById, getCvSeries, listCvIssues, letteredNumbers, ensureCvIssueRow, getIssueById, seriesSearchNames, policyWants
 } from './db.js';
 
 // Every comic file in the pack — the shared recursive walker, filtered.
@@ -77,11 +77,11 @@ function findCvIssue(db, cvSeriesId, number) {
 // Which of the same-named series a pack file belongs to. The number has to exist
 // in the run and the release's year has to fit it (yearScore); two runs that fit
 // equally well can't be told apart, so neither gets the file.
-function pickSeries(db, ids, parsed) {
+function pickSeries(db, ids, parsed, numberIn) {
   let best = null, tie = false, wrongYear = false;
   for (const id of ids) {
     const series = getSeriesById(db, id);
-    const ci = series?.cv_id && findCvIssue(db, series.cv_id, parsed.number);
+    const ci = series?.cv_id && findCvIssue(db, series.cv_id, numberIn(id));
     if (!ci) continue;
     const cv = getCvSeries(db, series.cv_id);
     // A trade or a manga volume is reprinted long after the catalog's date.
@@ -163,7 +163,11 @@ export async function processPack(db, { dir, cvClient, scope, dryRun = false, re
 
   for (const file of files) {
     const stem = path.basename(file).replace(/\.(cbz|cbr|pdf|zip|rar|epub)$/i, '');
-    const parsed = parseReleaseName(stem);
+    let parsed = parseReleaseName(stem);
+    // The number as one series means it: "065.DEATHS" is not 65 where there is
+    // such an issue. Asked again after an issue list was updated.
+    const readAs = (id) => parseReleaseName(stem, letteredNumbers(db, getSeriesById(db, id)?.cv_id));
+    const numberIn = (id) => readAs(id).number;
     try {
       // 1. Resolve the collection series. With scope.addNew, a series not already
       // in the collection is matched to ComicVine and added+followed (0-day only).
@@ -172,24 +176,24 @@ export async function processPack(db, { dir, cvClient, scope, dryRun = false, re
         seriesId = scope.seriesId;
       } else {
         const ids = index.get(normalizeSeries(parsed.series)) || [];
-        let pick = pickSeries(db, ids, parsed);
+        let pick = pickSeries(db, ids, parsed, numberIn);
         if (refreshVolume) {
           // The just-released issue may not be in the catalog cache yet, and
           // the run that lacks the number can be the right one: also when an
           // older run has the number, for a run as new as the release.
           for (const id of ids) {
             const s = getSeriesById(db, id), cvId = s?.cv_id;
-            if (!cvId || refreshed.has(cvId) || findCvIssue(db, cvId, parsed.number)) continue;
+            if (!cvId || refreshed.has(cvId) || findCvIssue(db, cvId, numberIn(id))) continue;
             const from = Number(getCvSeries(db, cvId)?.start_year || s.year);
             if (pick.id && !(parsed.year && Math.abs(from - parsed.year) <= 1)) continue;
             await refresh(id, cvId);
           }
-          pick = pickSeries(db, ids, parsed);
+          pick = pickSeries(db, ids, parsed, numberIn);
           // A run whose list is out of date could be the right one: any of them
           // when none has the number, else one as new as the release.
           const behind = ids.some((id) => {
             const s = getSeriesById(db, id);
-            if (!stale.has(s?.cv_id) || findCvIssue(db, s.cv_id, parsed.number)) return false;
+            if (!stale.has(s?.cv_id) || findCvIssue(db, s.cv_id, numberIn(id))) return false;
             const from = Number(getCvSeries(db, s.cv_id)?.start_year || s.year);
             return !pick.id || (parsed.year && Math.abs(from - parsed.year) <= 1);
           });
@@ -213,9 +217,11 @@ export async function processPack(db, { dir, cvClient, scope, dryRun = false, re
       // 2. Match the issue number within that CV volume. If it's missing and we can
       // refresh (0-day: the just-released issue isn't in the CV cache yet), re-pull
       // the volume's issues once and try again.
+      parsed = readAs(seriesId);
       let cvIssue = findCvIssue(db, series.cv_id, parsed.number);
       if (!cvIssue && refreshVolume && !refreshed.has(series.cv_id)) {
         await refresh(seriesId, series.cv_id);
+        parsed = readAs(seriesId);
         cvIssue = findCvIssue(db, series.cv_id, parsed.number);
       }
       if (!cvIssue && stale.has(series.cv_id)) { failed++; note('failed', file, NO_CATALOG); continue; }

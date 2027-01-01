@@ -44,6 +44,28 @@ export function normalizeNumber(n) {
   return s.toLowerCase();
 }
 
+// A lettered issue number ("65.DEATHS", "27AU") can't be told from a number with
+// a word behind it ("021.digital", "44p"), so it is read only when the series
+// has it. Which number in a name is the issue stays the parser's call: each
+// candidate in `text` is swapped for `marker`, and it is the issue when the
+// parser then picks the marker. The plain number standing before it is the issue
+// instead ("#005 - Part 5A"), but not a bare one before a "#" ("001 - Foo #1A"). `lettered` holds normalized numbers.
+export function* letteredCandidates(text, lettered, marker) {
+  if (!lettered?.size || text.includes(marker)) return;
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}]|\d\.|(?<![\p{L}\p{N}])-)(?<prefix>#\s*|iss(?:ue)?\.?\s*#?\s*)?\d+(?:\.\d+)?\.?[A-Za-z]+(?![\p{L}\p{N}])/giu)) {
+    const token = m[0].slice(m.groups.prefix?.length ?? 0);
+    const number = normalizeNumber(token);
+    if (!lettered.has(number)) continue;
+    if (!m.groups.prefix && /^[1-9]\d*(?:pp?|pgs?|pages|c)$/i.test(token)) continue; // "44p", "2c": pages, covers
+    const plain = String(parseFloat(token));
+    const before = text.slice(0, m.index).replace(/\([^)]*\)|\[[^\]]*\]|(?<![A-Za-z0-9])v(?:ol(?:ume)?)?\.?\s*\d+/gi, ' ');
+    const earlier = before.matchAll(m.groups.prefix ? /#\s*(\d+(?:\.\d+)?)(?![\p{L}\p{N}])/gu : /(\d+(?:\.\d+)?)(?![\p{L}\p{N}])/gu);
+    if ([...earlier].some((n) => String(parseFloat(n[1])) === plain)) continue;
+    const end = m.index + m[0].length;
+    yield { number, plain, text: `${text.slice(0, end - token.length)}${marker} ${text.slice(end)}` };
+  }
+}
+
 export function matchIssueNumber(issues, wantedNumber) {
   const target = normalizeNumber(wantedNumber);
   for (const i of issues) {

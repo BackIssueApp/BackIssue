@@ -2362,6 +2362,12 @@ export function listCvIssues(db, cvSeriesId) {
   return db.prepare('SELECT * FROM cv_issues WHERE cv_series_id=? ORDER BY CAST(issue_number AS REAL), issue_number').all(cvSeriesId);
 }
 
+/** The issue numbers of a volume that carry letters ("65.deaths", "16.hu"), normalized. */
+export function letteredNumbers(db, cvSeriesId) {
+  if (!cvSeriesId) return new Set();
+  return new Set(db.prepare("SELECT issue_number FROM cv_issues WHERE cv_series_id=? AND issue_number GLOB '*[0-9]*[A-Za-z]*'").pluck().all(cvSeriesId).map(normalizeNumber));
+}
+
 export function linkFileCvIssue(db, path, cvIssueId) {
   return db.prepare('UPDATE library_files SET cv_issue_id=? WHERE path=?').run(cvIssueId ?? null, path).changes;
 }
