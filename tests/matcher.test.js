@@ -31,6 +31,8 @@ test('normalizeNumber strips hash, leading zeros, trailing .0', () => {
   assert.equal(normalizeNumber('001a'), '1a');
   assert.equal(normalizeNumber('1A'), '1a');
   assert.equal(normalizeNumber('016.HU'), '16.hu');
+  assert.equal(normalizeNumber('065.DEATHS'), '65.deaths');
+  assert.equal(normalizeNumber('65.Deaths'), '65.deaths');
   // flashback / negative issues
   assert.equal(normalizeNumber('-1'), '-1');
   assert.equal(normalizeNumber('-1.0'), '-1');

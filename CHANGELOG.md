@@ -13,6 +13,13 @@ by the maintainers when changes merge, so concurrent PRs don't conflict here.
 - **The Docker images now run on Node.js 26**, the current long-term version. Nothing to do on your side.
   Running from source still works with Node.js 22, from 22.19 on.
 
+### Fixed
+
+- **Files of issues with a word or letters in their number now link by themselves**, such as
+  "#65.DEATHS", "#16.HU" or "#27AU". The letters were dropped from the filename, so the issue stayed
+  missing or the file landed on the plain number. Files you already have are linked again when the
+  app starts.
+
 ## [0.9.52] — 2026-12-29
 
 ### Fixed

@@ -41,7 +41,7 @@ const stripTags = (s) => s.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ');
 // never the issue. Punctuation, case and accents may differ; a "#" may not be
 // skipped, so "Foo #1" in a series called "Foo 1" keeps its issue.
 // Release tags in front ("[Group] Series 003") are skipped.
-const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '');
+export const fold = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '');
 export function withoutSeriesTitle(name, titles = []) {
   const text = fold(name).replace(/^\s*(?:(?:\[[^\]]*\]|\([^)]*\))\s*)+(?=\S)/, '');
   const wanted = [...new Set(titles.filter(Boolean).map((t) => fold(t).replace(/\s*\((?:19|20)\d{2}\)\s*$/, '')))]

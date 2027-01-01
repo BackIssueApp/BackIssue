@@ -2,7 +2,7 @@ import { normalizeTitle, extractYear, normalizeNumber } from './matcher.js';
 import config from './config.js';
 import { upsertCvSeries, upsertCvIssue, setSeriesCv, seriesNeedingCvMatch, listCvIssues, linkFileCvIssue, getSeriesByCvId, createCvSeries, setFollowed, setMonitor, MONITOR_STATES, defaultLibrary, assignSeriesLibrary, getSeriesById, getCvSeries, setSeriesPath, mergeSeriesRows, fileIssueOverridesForSeries, seriesSearchNames } from './db.js';
 import { classifyId } from './metadata.js';
-import { parseIssueFromFilename, withoutSeriesTitle, withoutChapterRanges } from './scanner.js';
+import { parseIssueFromFilename, withoutSeriesTitle, fold, withoutChapterRanges } from './scanner.js';
 import { normVolume } from './cv.js';
 import { poolWithResource } from './pool.js';
 
@@ -15,6 +15,9 @@ import { poolWithResource } from './pool.js';
 // <Number>. A four-digit Volume is a start year, and a chapter file's Volume is
 // the book it came from, so neither counts. The filename decides when it
 // starts with the series' name, since its number is then clear.
+// A lettered number ("65.DEATHS", "16.HU", "27AU") is read from the filename
+// only when the series has that very issue: "#5.Some Title" is still issue 5.
+// It goes before a tag that only kept its digits, and after one that says otherwise.
 // `naming` is seriesNaming() for the file's series.
 export function fileIssueKeys(f, naming = {}) {
   const keys = [];
@@ -26,12 +29,37 @@ export function fileIssueKeys(f, naming = {}) {
   const clear = volume == null || withoutSeriesTitle(name, naming.titles) != null
     || /(?<![A-Za-z0-9])v(?:ol(?:ume)?)?\.?\s*\d{1,3}(?!\d)/i.test(name)
     || /^\s*\d+(?:\.\d+)?(?:[\s_–—-]+v(?:ol(?:ume)?)?\.?\s*\d+)?\s*\.[a-z]+$/i.test(name.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')); // "030.cbz", "030 Vol. 01.cbz"
-  for (const n of [f.ci_number, ...(clear ? [named ?? volume] : [volume, named])]) {
+  const lettered = letteredNumber(name, named, naming);
+  const tagCut = lettered && normalizeNumber(f.ci_number) === String(parseFloat(lettered));
+  for (const n of [tagCut ? lettered : null, f.ci_number, ...(clear ? [lettered, named ?? volume] : [volume, lettered, named])]) {
     if (n == null || n === '') continue;
     const k = normalizeNumber(n);
     if (k && !keys.includes(k)) keys.push(k);
   }
   return keys;
+}
+
+// The lettered issue of this series the filename names, if any. Which number in
+// a name is the issue is the parser's call: each candidate is swapped for a
+// marker number, and it counts when the parser picks the marker. `plain` is what
+// the parser reads without this: another number there stays the issue.
+const MARKER = '98765';
+function letteredNumber(name, plain, naming) {
+  if (!naming.lettered?.size) return null;
+  const text = fold(name);
+  if (text.includes(MARKER)) return null;
+  const rest = withoutSeriesTitle(text, naming.titles) ?? text; // a number in the title is never the issue
+  const title = text.slice(0, text.length - rest.length);
+  for (const m of rest.matchAll(/(?<![\p{L}\p{N}]|\d\.|(?<![\p{L}\p{N}])-)(?<marked>#\s*|iss(?:ue)?\.?\s*#?\s*)?\d+(?:\.\d+)?\.?[A-Za-z]+(?![\p{L}\p{N}])/giu)) {
+    const token = m[0].slice(m.groups.marked?.length ?? 0);
+    if (!naming.lettered.has(normalizeNumber(token))) continue;
+    if (plain != null && normalizeNumber(plain) !== String(parseFloat(token))) continue;
+    if (!m.groups.marked && /^[1-9]\d*(?:pp?|pgs?|pages|c)$/i.test(token)) continue; // "44p", "2c": pages, covers
+    const end = m.index + m[0].length;
+    const marked = `${title}${rest.slice(0, end - token.length)}${MARKER} ${rest.slice(end)}`;
+    if (parseIssueFromFilename(marked, naming) === MARKER) return normalizeNumber(token);
+  }
+  return null;
 }
 
 // One chapter ("c003", "Ch. 12"), not a volume or a volume with its chapters.
@@ -43,12 +71,13 @@ function isChapterFile(name, naming) {
 
 // What reading a number out of a series' filenames needs to know: the names
 // the series goes by (`names` are its own, `titles` adds the alternative ones),
-// and whether its files are volumes.
+// whether its files are volumes, and the lettered issue numbers it has.
 export function seriesNaming(db, seriesId, cvSeriesId = null) {
   const s = getSeriesById(db, seriesId);
   const cv = cvSeriesId ?? s?.cv_id;
   const names = [s?.title, cv ? getCvSeries(db, cv)?.name : null].filter(Boolean);
-  return { names, titles: [...names, ...seriesSearchNames(db, seriesId)], manga: s?.type === 'manga' };
+  const lettered = new Set(cv ? db.prepare("SELECT issue_number FROM cv_issues WHERE cv_series_id=? AND issue_number GLOB '*[0-9]*[A-Za-z]*'").pluck().all(cv).map(normalizeNumber) : []);
+  return { names, titles: [...names, ...seriesSearchNames(db, seriesId)], manga: s?.type === 'manga', lettered };
 }
 
 // Match a series' owned files to CV issues by number and record cv_issue_id on
